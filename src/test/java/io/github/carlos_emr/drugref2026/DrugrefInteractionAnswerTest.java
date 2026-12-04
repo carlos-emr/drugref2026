@@ -101,6 +101,25 @@ class DrugrefInteractionAnswerTest {
         assertThat(answer.stream().map(entry -> (Object) ((Map<?, ?>) entry).get("id")).toList()).containsExactly("0001");
     }
 
+    @Test
+    @DisplayName("should answer that nothing was checked when a DIN's lookup fails, never a partial or empty answer")
+    void shouldReportNotChecked_whenLookupFails() {
+        checker.din("00000001", "AAAAA001").din("00000002", "BBBBB001")
+                .failingDin("00000003", new IllegalStateException("database unavailable"));
+        checker.interaction("AAAAA001", "BBBBB001", "0001", "3");
+
+        Vector<?> answer = Drugref.interactionsByRegionalIdentifier(
+                checker, List.of("00000001", "00000002", "00000003"), NOW);
+
+        assertThat(answer).hasSize(1);
+        Map<?, ?> entry = (Map<?, ?>) answer.get(0);
+        assertThat(entry.get("name")).isEqualTo("Interactions Not Checked");
+        assertThat((String) entry.get("body")).contains("could not look up");
+        assertThat(entry.get("significance")).isEqualTo("3");
+        assertThat(entry.get("id")).isEqualTo("0");
+        assertThat(entry.get("updated_at")).isEqualTo(NOW);
+    }
+
     /** {@code count} DINs the fake does not know, so each costs one lookup and finds nothing. */
     private static List<String> distinctDins(int count) {
         List<String> dins = new ArrayList<>();

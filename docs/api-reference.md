@@ -206,6 +206,8 @@ Check for drug-drug interactions among a list of DINs (the patient's current med
 3. Food and ethanol interaction check for each distinct DIN
 4. Results converted to Hashtable format for XML-RPC transport, each interaction record once, in the order first found
 
+A DIN the interaction data does not hold has no classes and adds nothing. A DIN whose lookup fails (the "like DIN" fallback queries the database) stops the whole check: the answer is a single `Interactions Not Checked` entry saying so, never the records the other DINs found or an empty list.
+
 **Returns:** `Vector<Hashtable>` where each entry contains:
 
 | Key | Type | Description |

@@ -236,24 +236,25 @@ public class InteractionsChecker {
 	 * <p>Resolves the DIN to a KDC code via {@link #findClassByDinOrLikeDin(String)}, then
 	 * retrieves the corresponding {@link DrugFormulation} and returns its class list.</p>
 	 *
+	 * <p>A DIN the data does not hold answers {@code null}: it has no classes to check. A lookup
+	 * that fails (the like-DIN fallback queries the database) is not answered that way; its
+	 * exception reaches the caller, because "not found" would turn a failed check into one that
+	 * found no interactions.</p>
+	 *
 	 * @param din the Drug Identification Number
-	 * @return list of therapeutic class code strings, or {@code null} if the DIN cannot be resolved
+	 * @return list of therapeutic class code strings, or {@code null} if the data does not hold the DIN
+	 * @throws RuntimeException if the like-DIN lookup fails
 	 */
 	public List<String> findClassByDin(String din){
-		try{
-			//List<String> classes = drugFormulationMap.get(dinmap.get(din).getKdc1()).getClassList();
-			String kdc1 = findClassByDinOrLikeDin(din);
-			List<String> classes = drugFormulationMap.get(kdc1).getClassList();
-			StringBuilder sb = new StringBuilder();
-			for(String s:classes){
-				sb.append(s+",");
-			}
-			logger.debug("Din "+din+" kdc1 "+kdc1 +" classes "+sb.toString());
-			return classes;
-		}catch(Exception e){
-			logger.error("Din "+din+" not found",e);
+		String kdc1 = findClassByDinOrLikeDin(din);
+		DrugFormulation formulation = kdc1 == null ? null : drugFormulationMap.get(kdc1);
+		List<String> classes = formulation == null ? null : formulation.getClassList();
+		if(classes == null){
+			logger.debug("Din "+din+" not found in the interaction data (kdc1 "+kdc1+")");
+			return null;
 		}
-		return null;
+		logger.debug("Din "+din+" kdc1 "+kdc1 +" classes "+String.join(",", classes));
+		return classes;
 	}
 	
 	/**
@@ -341,6 +342,7 @@ public class InteractionsChecker {
 	 *
 	 * @param dins the DINs to check, in the caller's order; repeats are checked once
 	 * @return the distinct records found, drug-drug pairs first, in first-found order
+	 * @throws RuntimeException if a DIN's lookup fails; the list is then not checked at all
 	 */
 	public List<InteractionRecord> checkAll(Collection<String> dins){
 		Map<String,List<String>> classesByDin = new LinkedHashMap<String,List<String>>();

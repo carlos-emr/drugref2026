@@ -744,21 +744,20 @@ public class Drugref {
     	}
     	if(distinctDins.size() > MAX_INTERACTION_DINS){
     		logger.warn("Interaction check refused: "+distinctDins.size()+" distinct DINs, limit "+MAX_INTERACTION_DINS);
-    		Hashtable<String, Object> returnHash = new Hashtable<>();
-    		returnHash.put("id","0");
-			returnHash.put("updated_at",now);
-			returnHash.put("name","Interactions Not Checked");
-			returnHash.put("body","This check named "+distinctDins.size()+" different drug identifiers. DrugRef checks at most "
-					+MAX_INTERACTION_DINS+" at a time, so no interactions were checked.");
-			returnHash.put("evidence"," ");
-			returnHash.put("reference", "");
-			returnHash.put("significance","3");//  //severity
-			returnHash.put("trusted",true);
-			returnHash.put("author","Medi-Span");
-			retVec.add(returnHash);
-			return retVec;
+    		retVec.add(notCheckedEntry(now, "This check named "+distinctDins.size()+" different drug identifiers. DrugRef checks at most "
+    				+MAX_INTERACTION_DINS+" at a time, so no interactions were checked."));
+    		return retVec;
     	}
-    	List<InteractionRecord> interactionsFull = interactionsChecker.checkAll(distinctDins);
+    	List<InteractionRecord> interactionsFull;
+    	try{
+    		interactionsFull = interactionsChecker.checkAll(distinctDins);
+    	}catch(RuntimeException e){
+    		// A lookup that failed is not a DIN without interactions: answer that nothing was
+    		// checked, which CARLOS shows, rather than the records the other DINs found.
+    		logger.error("Interaction check failed: a DIN lookup did not complete", e);
+    		retVec.add(notCheckedEntry(now, "DrugRef could not look up every drug identifier in this check, so no interactions were checked. Try again; if it keeps failing, check the DrugRef server log."));
+    		return retVec;
+    	}
 		logger.debug("interactionsFull "+interactionsFull.size());
 
     	// Phase 3: Convert InteractionRecord objects into Hashtable maps for XML-RPC transport.
@@ -787,6 +786,24 @@ public class Drugref {
 		return retVec;
 	}
     
+    /**
+     * The single entry that tells the caller an interaction check was not performed, shaped like
+     * an interaction record (significance 3) so CARLOS shows it to the prescriber.
+     */
+    private static Hashtable<String, Object> notCheckedEntry(Date now, String body){
+    	Hashtable<String, Object> returnHash = new Hashtable<>();
+    	returnHash.put("id","0");
+    	returnHash.put("updated_at",now);
+    	returnHash.put("name","Interactions Not Checked");
+    	returnHash.put("body",body);
+    	returnHash.put("evidence"," ");
+    	returnHash.put("reference", "");
+    	returnHash.put("significance","3");
+    	returnHash.put("trusted",true);
+    	returnHash.put("author","Medi-Span");
+    	return returnHash;
+    }
+
     /**
      * Returns the input string, or "n/a" if the input is {@code null}.
      * Used to ensure Hashtable values are never null (Hashtable does not allow null values).

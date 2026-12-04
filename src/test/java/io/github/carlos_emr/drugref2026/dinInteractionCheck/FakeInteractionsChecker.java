@@ -32,6 +32,7 @@ public class FakeInteractionsChecker extends InteractionsChecker {
     private final Map<String, List<String>> classesByDin = new HashMap<>();
     private List<String> foodAndEthanolClasses = new ArrayList<>();
     private final List<String> dinLookups = new ArrayList<>();
+    private final Map<String, RuntimeException> failures = new HashMap<>();
     private final Date publishDate;
     private final Date expiryDate;
 
@@ -43,6 +44,12 @@ public class FakeInteractionsChecker extends InteractionsChecker {
     /** Gives {@code din} these therapeutic classes (each at least five characters). */
     public FakeInteractionsChecker din(String din, String... classes) {
         classesByDin.put(din, List.of(classes));
+        return this;
+    }
+
+    /** Makes the lookup of {@code din} fail, as a database error in the like-DIN fallback does. */
+    public FakeInteractionsChecker failingDin(String din, RuntimeException failure) {
+        failures.put(din, failure);
         return this;
     }
 
@@ -69,6 +76,10 @@ public class FakeInteractionsChecker extends InteractionsChecker {
     @Override
     public List<String> findClassByDin(String din) {
         dinLookups.add(din);
+        RuntimeException failure = failures.get(din);
+        if (failure != null) {
+            throw failure;
+        }
         return classesByDin.get(din);
     }
 
