@@ -11,20 +11,21 @@ Parameters and return values are serialized using standard XML-RPC types: `int`,
 
 ### Who may call what
 
-XML-RPC carries no credentials, so `DrugrefService` gates every POST itself:
+XML-RPC carries no user credentials, so `DrugrefService` gates every POST itself:
 
 | Check | Default | Refusal |
 |-------|---------|---------|
-| Caller address is loopback or in `drugref.allowedRemoteAddresses` | loopback only | HTTP 403, body unread |
+| Caller address is loopback or in `drugref.allowedRemoteAddresses`, or the `X-DrugRef-Secret` header matches `drugref.sharedSecret` | loopback only (no secret) | HTTP 403, body unread |
 | Request body is at most 256 KiB (262,144 bytes) | always | HTTP 413, dispatch never runs |
 | Method is on the remote list (`DrugrefRemoteMethods`) | always | fault code `0`, `No method '...' ... is available` (the same answer as a method that does not exist) |
-| Administrative method (`updateDB`, `getUpdateStatus`): caller is loopback or in `drugref.adminAllowedRemoteAddresses` | loopback only | fault code `403` |
+| Administrative method (`updateDB`, `getUpdateStatus`): caller is loopback or in `drugref.adminAllowedRemoteAddresses` (the shared secret does not count) | loopback only | fault code `403` |
 
 Only the methods documented below **without** a *Not remotely callable* note are
 on the remote list: the read-only lookups CARLOS calls, plus the two administrative
 methods. A public method added to `Drugref` is not callable until it is added to
 `DrugrefRemoteMethods`. GET is not gated and answers 405. See
-[configuration.md](configuration.md#access-control) for the two address settings.
+[configuration.md](configuration.md#access-control) for the address settings and the
+shared secret.
 
 ## Request/Response Format
 
@@ -220,7 +221,7 @@ Check for drug-drug interactions among a list of DINs (the patient's current med
 
 `updateDB()` and `getUpdateStatus()` are **administrative**: they answer only callers on
 loopback or in `drugref.adminAllowedRemoteAddresses`, and fault with code `403` for any
-other caller, even one `drugref.allowedRemoteAddresses` admits. CARLOS calls both over
+other caller, even one `drugref.allowedRemoteAddresses` or the shared secret admits. CARLOS calls both over
 loopback in its Debian and podman deployments. `getLastUpdateTime()` is an ordinary
 read-only method (CARLOS calls it on every prescription page load).
 

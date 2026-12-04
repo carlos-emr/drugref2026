@@ -61,6 +61,9 @@ class DrugrefServiceTest {
     private static final String ALLOWED = "drugref.allowedRemoteAddresses";
     private static final String ADMIN_ALLOWED = "drugref.adminAllowedRemoteAddresses";
     private static final String REMOTE_PEER = "203.0.113.7";
+    private static final String SECRET = "drugref.sharedSecret";
+    private static final String SECRET_HEADER = "X-DrugRef-Secret";
+    private static final String GOOD_SECRET = "3f9c2b7e1d4a8f60c5b2e9d7a1f4c8b3e6d0a9f2";
 
     /** Stands in for the Drugref handler; public so reflection can call it. */
     public static class Handler {
@@ -107,6 +110,11 @@ class DrugrefServiceTest {
 
         @Override
         String setting(String name) {
+            return settings.get(name);
+        }
+
+        @Override
+        String fileSetting(String name) {
             return settings.get(name);
         }
     }
@@ -160,12 +168,19 @@ class DrugrefServiceTest {
     }
 
     private HttpResponse<String> post(String body, String forwardedFor) throws Exception {
+        return post(body, forwardedFor, null);
+    }
+
+    private HttpResponse<String> post(String body, String forwardedFor, String secret) throws Exception {
         HttpRequest.Builder request = HttpRequest.newBuilder(endpoint)
                 .timeout(Duration.ofSeconds(20))
                 .header("Content-Type", "text/xml")
                 .POST(HttpRequest.BodyPublishers.ofString(body));
         if (forwardedFor != null) {
             request.header("X-Forwarded-For", forwardedFor);
+        }
+        if (secret != null) {
+            request.header(SECRET_HEADER, secret);
         }
         return http.send(request.build(), HttpResponse.BodyHandlers.ofString());
     }
@@ -251,6 +266,54 @@ class DrugrefServiceTest {
 
         assertThat(response.statusCode()).isEqualTo(403);
         assertThat(handler.rebuilds).hasValue(0);
+    }
+
+    @Test
+    @DisplayName("should answer a caller at any address that presents the configured shared secret")
+    void shouldAnswerXmlRpc_whenRemoteCallerPresentsSharedSecret() throws Exception {
+        start(Map.of(SECRET, GOOD_SECRET));
+
+        HttpResponse<String> response = post(methodCall("list_search_element3", "ASA"), REMOTE_PEER, GOOD_SECRET);
+
+        assertThat(response.statusCode()).isEqualTo(200);
+        assertThat(handler.lookups).hasValue(1);
+    }
+
+    @Test
+    @DisplayName("should refuse with 403 a remote caller presenting a wrong or empty secret")
+    void shouldRefuseWithForbidden_whenSharedSecretIsWrong() throws Exception {
+        start(Map.of(SECRET, GOOD_SECRET));
+
+        for (String presented : new String[]{GOOD_SECRET + "x", GOOD_SECRET.substring(1), ""}) {
+            assertThat(post(methodCall("list_search_element3", "ASA"), REMOTE_PEER, presented).statusCode())
+                    .isEqualTo(403);
+        }
+        assertThat(handler.lookups).hasValue(0);
+    }
+
+    @Test
+    @DisplayName("should not let the shared secret start the rebuild: that stays loopback or administrator-listed")
+    void shouldRefuseUpdateDb_whenRemoteCallerHasOnlySharedSecret() throws Exception {
+        start(Map.of(SECRET, GOOD_SECRET));
+
+        HttpResponse<String> response = post(methodCall("updateDB"), REMOTE_PEER, GOOD_SECRET);
+
+        assertThat(response.statusCode()).isEqualTo(200);
+        assertThatThrownBy(() -> XmlRpcUtils.parseResponse(response.body()))
+                .isInstanceOfSatisfying(XmlRpcFaultException.class,
+                        fault -> assertThat(fault.code).isEqualTo(SimpleXmlRpcServer.FAULT_NOT_PERMITTED));
+        assertThat(handler.rebuilds).hasValue(0);
+    }
+
+    @Test
+    @DisplayName("should disable a configured secret shorter than 32 characters rather than accept it")
+    void shouldRefuseWithForbidden_whenConfiguredSecretIsTooShort() throws Exception {
+        start(Map.of(SECRET, "letmein"));
+
+        HttpResponse<String> response = post(methodCall("list_search_element3", "ASA"), REMOTE_PEER, "letmein");
+
+        assertThat(response.statusCode()).isEqualTo(403);
+        assertThat(handler.lookups).hasValue(0);
     }
 
     @Test

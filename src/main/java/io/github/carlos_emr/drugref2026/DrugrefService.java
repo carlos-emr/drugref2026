@@ -18,6 +18,9 @@
 package io.github.carlos_emr.drugref2026;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServlet;
@@ -45,14 +48,17 @@ import io.github.carlos_emr.drugref2026.util.SimpleXmlRpcServer;
  * itself rather than trusting a context descriptor to have been deployed correctly:
  * <ol>
  *   <li>The caller's address ({@code getRemoteAddr()}) must be loopback or inside
- *       {@value #ALLOWED_REMOTE_ADDRESSES}; anything else gets HTTP 403 before the body is read.
- *       CARLOS calls DrugRef over loopback in both shipped deployments (Debian: same Tomcat;
- *       carlos-podman: same pod network namespace), so neither needs configuration.</li>
+ *       {@value #ALLOWED_REMOTE_ADDRESSES}, or the request must carry the shared secret
+ *       configured as {@value #SHARED_SECRET} in its {@value #SHARED_SECRET_HEADER} header;
+ *       anything else gets HTTP 403 before the body is read. CARLOS calls DrugRef over
+ *       loopback in both shipped deployments (Debian: same Tomcat; carlos-podman: same pod
+ *       network namespace), so neither needs configuration. CARLOS's client sends no
+ *       custom header, so the secret serves other clients (or a future CARLOS client).</li>
  *   <li>The body may not exceed {@link #MAX_REQUEST_BYTES}; a longer one gets HTTP 413, checked
  *       against the declared length first and then by reading at most one byte past the cap.</li>
  *   <li>Only the methods in {@link DrugrefRemoteMethods} are callable, and the administrative
  *       ones ({@code updateDB}, {@code getUpdateStatus}) only from loopback or
- *       {@value #ADMIN_ALLOWED_REMOTE_ADDRESSES}.</li>
+ *       {@value #ADMIN_ALLOWED_REMOTE_ADDRESSES}; the shared secret does not grant them.</li>
  * </ol>
  * GET is not gated: it reaches no handler method and answers 405, which the CARLOS
  * deployment checks read as "deployed".
@@ -82,6 +88,21 @@ public class DrugrefService extends HttpServlet {
     public static final String ADMIN_ALLOWED_REMOTE_ADDRESSES = "drugref.adminAllowedRemoteAddresses";
 
     /**
+     * {@code drugref2.properties} entry holding an optional shared secret, at least
+     * {@value #MIN_SHARED_SECRET_LENGTH} characters long. A request carrying it in
+     * {@value #SHARED_SECRET_HEADER} passes the address gate from any address, for the read-only
+     * methods only. Read from the properties file only, never from a system property: a
+     * {@code -D} value is visible to every local user in the process list.
+     */
+    public static final String SHARED_SECRET = "drugref.sharedSecret";
+
+    /** Request header that carries the shared secret. */
+    public static final String SHARED_SECRET_HEADER = "X-DrugRef-Secret";
+
+    /** Shorter configured secrets are refused (logged and disabled), not accepted. */
+    static final int MIN_SHARED_SECRET_LENGTH = 32;
+
+    /**
      * Largest request body accepted, in bytes. CARLOS's largest calls carry a patient's
      * medication list as DINs or ATC codes, a few kilobytes at most; the cap bounds the memory
      * one request can make the service buffer and parse.
@@ -94,6 +115,8 @@ public class DrugrefService extends HttpServlet {
     private transient SimpleXmlRpcServer xmlrpc;
     private transient RemoteAddressAllowlist callers;
     private transient RemoteAddressAllowlist administrators;
+    /** SHA-256 of the configured shared secret, or {@code null} when none is in force. */
+    private transient byte[] sharedSecretDigest;
 
     /**
      * Builds the address gates and the XML-RPC server backed by a new {@link Drugref}
@@ -106,7 +129,9 @@ public class DrugrefService extends HttpServlet {
     public void init() throws ServletException {
         callers = RemoteAddressAllowlist.loopbackAnd(setting(ALLOWED_REMOTE_ADDRESSES));
         administrators = RemoteAddressAllowlist.loopbackAnd(setting(ADMIN_ALLOWED_REMOTE_ADDRESSES));
+        sharedSecretDigest = digestOfConfiguredSecret(fileSetting(SHARED_SECRET));
         logger.info("DrugRef: XML-RPC callers allowed from: " + callers
+                + (sharedSecretDigest != null ? ", or with a valid " + SHARED_SECRET_HEADER : "")
                 + "; administrative calls (updateDB, getUpdateStatus) from: " + administrators);
         xmlrpc = new SimpleXmlRpcServer(createHandler(), DrugrefRemoteMethods.READ_ONLY,
                 DrugrefRemoteMethods.ADMINISTRATIVE);
@@ -123,7 +148,12 @@ public class DrugrefService extends HttpServlet {
      */
     String setting(String name) {
         String value = System.getProperty(name);
-        return value != null ? value : DrugrefProperties.getInstance().getProperty(name);
+        return value != null ? value : fileSetting(name);
+    }
+
+    /** Reads a {@code drugref2.properties} entry only. A seam for tests. */
+    String fileSetting(String name) {
+        return DrugrefProperties.getInstance().getProperty(name);
     }
 
     /**
@@ -139,9 +169,9 @@ public class DrugrefService extends HttpServlet {
     protected void doPost(HttpServletRequest request, HttpServletResponse response)
             throws ServletException, IOException {
         String peer = request.getRemoteAddr();
-        if (!callers.allows(peer)) {
-            logger.warn("DrugRef: refused an XML-RPC request from " + peer + ": not loopback and not in "
-                    + ALLOWED_REMOTE_ADDRESSES);
+        if (!callers.allows(peer) && !presentsSharedSecret(request)) {
+            logger.warn("DrugRef: refused an XML-RPC request from " + peer + ": not loopback, not in "
+                    + ALLOWED_REMOTE_ADDRESSES + " and no valid " + SHARED_SECRET_HEADER);
             response.sendError(HttpServletResponse.SC_FORBIDDEN);
             return;
         }
@@ -161,6 +191,40 @@ public class DrugrefService extends HttpServlet {
 
         response.setContentType("text/xml");
         xmlrpc.execute(body, response.getOutputStream(), administrators.allows(peer));
+    }
+
+    /**
+     * Compares SHA-256 digests with {@link MessageDigest#isEqual}, which takes the same time
+     * wherever the inputs differ, so the response time does not reveal how much of a guess
+     * was right.
+     */
+    private boolean presentsSharedSecret(HttpServletRequest request) {
+        if (sharedSecretDigest == null) {
+            return false;
+        }
+        String presented = request.getHeader(SHARED_SECRET_HEADER);
+        return presented != null && MessageDigest.isEqual(sharedSecretDigest, sha256(presented));
+    }
+
+    private static byte[] digestOfConfiguredSecret(String configured) {
+        if (configured == null || configured.isBlank()) {
+            return null;
+        }
+        String secret = configured.trim();
+        if (secret.length() < MIN_SHARED_SECRET_LENGTH) {
+            logger.error("DrugRef: ignoring " + SHARED_SECRET + ": it must be at least "
+                    + MIN_SHARED_SECRET_LENGTH + " characters (for example: openssl rand -hex 32)");
+            return null;
+        }
+        return sha256(secret);
+    }
+
+    private static byte[] sha256(String value) {
+        try {
+            return MessageDigest.getInstance("SHA-256").digest(value.getBytes(StandardCharsets.UTF_8));
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 is required of every Java platform", e);
+        }
     }
 
     private static void refuseOversized(HttpServletResponse response, String peer) throws IOException {

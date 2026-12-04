@@ -10,8 +10,8 @@ Every client interaction follows this path:
    Body: XML-RPC methodCall document
 
 2. DrugrefService.doPost() receives the request
-   a. Refuses with 403 a caller that is not loopback and not in
-      drugref.allowedRemoteAddresses
+   a. Refuses with 403 a caller that is not loopback, not in
+      drugref.allowedRemoteAddresses and presents no valid X-DrugRef-Secret
    b. Refuses with 413 a body over 256 KiB (declared length, then a
       bounded readNBytes)
    c. Sets response content type to text/xml
@@ -156,9 +156,9 @@ It performs pairwise comparisons across all drugs in a list and returns interact
 
 ## Security Features
 
-- **Caller address gate**: `DrugrefService` admits loopback plus `drugref.allowedRemoteAddresses` (HTTP 403 otherwise); see [configuration.md](configuration.md#access-control)
+- **Caller gate**: `DrugrefService` admits loopback, `drugref.allowedRemoteAddresses`, and requests whose `X-DrugRef-Secret` header matches the optional `drugref.sharedSecret` (compared in constant time over SHA-256 digests); HTTP 403 otherwise; see [configuration.md](configuration.md#access-control)
 - **Request size cap**: bodies over 256 KiB are refused with HTTP 413 without being buffered
-- **Method allowlist**: only `DrugrefRemoteMethods` are remotely callable; `updateDB` and `getUpdateStatus` additionally need loopback or `drugref.adminAllowedRemoteAddresses`
+- **Method allowlist**: only `DrugrefRemoteMethods` are remotely callable; `updateDB` and `getUpdateStatus` additionally need loopback or `drugref.adminAllowedRemoteAddresses` (the shared secret does not grant them)
 - **XXE Prevention**: `DocumentBuilderFactory` disables DOCTYPE declarations and external entities in `XmlRpcUtils`
 - **Parameterized Queries**: JPA named parameters prevent SQL injection
 - **Connection Pooling**: HikariCP manages database connections with timeouts

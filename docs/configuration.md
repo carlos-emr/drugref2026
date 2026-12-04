@@ -31,6 +31,7 @@ In the DevContainer, the Dockerfile copies a properties file to `/root/drugref2.
 | `DPD_BASE_URL` | Health Canada DPD download URL; the three archive names are appended to it. Point it at a local mirror to run an update offline. | `https://www.canada.ca/content/dam/hc-sc/documents/services/drug-product-database` |
 | `drugref.allowedRemoteAddresses` | Extra client addresses (IP literals or CIDR ranges) allowed to call DrugRef, in addition to loopback. A JVM system property of the same name takes precedence. See [Access control](#access-control). | *(empty: loopback only)* |
 | `drugref.adminAllowedRemoteAddresses` | Extra client addresses allowed to call `updateDB` and `getUpdateStatus`, in addition to loopback. A JVM system property of the same name takes precedence. | *(empty: loopback only)* |
+| `drugref.sharedSecret` | Optional secret of at least 32 characters. A request carrying it in the `X-DrugRef-Secret` header may call the read-only methods from any address. Read from this file only, never from a system property. See [Shared secret](#shared-secret). | *(empty: disabled)* |
 
 > **The bundled `db_user` / `db_password` defaults are non-functional placeholders —
 > supplying real credentials in the external overlay is REQUIRED.** They name an
@@ -61,13 +62,14 @@ The application supports two database backends, selected by the JDBC URL:
 
 ## Access control
 
-DrugRef speaks unauthenticated XML-RPC, so the caller's network address is its only
-access control. `DrugrefService` enforces it itself on every POST, so it holds even
-where a context descriptor is missing or wrong:
+DrugRef speaks XML-RPC without user authentication, so it admits callers by network
+address, or by an optional shared secret. `DrugrefService` enforces this itself on
+every POST, so it holds even where a context descriptor is missing or wrong:
 
-1. **Address gate.** The caller (`request.getRemoteAddr()`, i.e. after any
-   `RemoteIpValve`) must be a loopback address or inside `drugref.allowedRemoteAddresses`.
-   Anyone else gets HTTP 403 and nothing is read or dispatched.
+1. **Caller gate.** The caller (`request.getRemoteAddr()`, i.e. after any
+   `RemoteIpValve`) must be a loopback address or inside `drugref.allowedRemoteAddresses`,
+   or the request must carry the configured `drugref.sharedSecret` in its
+   `X-DrugRef-Secret` header. Anyone else gets HTTP 403 and nothing is read or dispatched.
 2. **Size cap.** A body over 256 KiB gets HTTP 413: refused on its declared
    `Content-Length`, or, for a chunked body, after reading one byte past the cap.
 3. **Method list.** Only the methods in `DrugrefRemoteMethods` are callable: the
@@ -75,6 +77,7 @@ where a context descriptor is missing or wrong:
    whole database) and `getUpdateStatus` (its progress, whose failure text can name
    database hosts and paths). The administrative two additionally need the caller to
    be loopback or in `drugref.adminAllowedRemoteAddresses`, or they fault with code 403.
+   The shared secret does not grant them.
 
 GET is not gated: it reaches no handler method and answers 405, which deployment
 health checks use.
@@ -103,6 +106,29 @@ or else from `drugref2.properties`. The effective lists are logged at startup
 
 For the CARLOS devcontainer that means, for example,
 `DRUGREF_CATALINA_OPTS="-Ddrugref.allowedRemoteAddresses=172.16.0.0/12,10.0.0.0/8,192.168.0.0/16 -Ddrugref.adminAllowedRemoteAddresses=172.16.0.0/12,10.0.0.0/8,192.168.0.0/16"`.
+
+### Shared secret
+
+`drugref.sharedSecret` admits a caller from any address when the request carries the
+same value in an `X-DrugRef-Secret` header. It is meant for clients whose address
+cannot be pinned down in advance. Things to know before setting it:
+
+- **CARLOS does not send it.** CARLOS's XML-RPC client sends no custom headers, so
+  CARLOS itself still needs loopback or `drugref.allowedRemoteAddresses`.
+- **Read-only methods only.** The secret never grants `updateDB` or
+  `getUpdateStatus`; those still need loopback or `drugref.adminAllowedRemoteAddresses`.
+- **At least 32 characters** after trimming, for example `openssl rand -hex 32`. A
+  shorter value is logged as an error and ignored, so the gate stays address-only.
+- **`drugref2.properties` only.** A `-D` system property would be visible to every
+  local user in the process list, so none is read. Keep the file readable only by the
+  Tomcat user. The value is never logged; the startup line only says
+  `or with a valid X-DrugRef-Secret` when one is in force.
+- **Cleartext over HTTP.** Anyone who can watch the traffic can replay the header. Use
+  it only on a private network or behind TLS.
+- **The valve is address-only.** The `RemoteCIDRValve` below, and any external
+  descriptor's valve, refuse an unlisted address before the servlet sees the header.
+  A secret-bearing caller from such an address also needs an external descriptor
+  that admits it.
 
 ### Context descriptor
 
