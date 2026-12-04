@@ -584,9 +584,10 @@ public class TablesDao {
     /**
      * Finds all active DINs that share the same Active Ingredient group as the given DIN.
      *
-     * <p>Looks up the AI group number of the provided DIN, then finds all other drug products
-     * in that group that have a current active status. This is used to find therapeutically
-     * equivalent products (same ingredients, potentially different brands/manufacturers).</p>
+     * <p>Looks up the AI group number of the provided DIN, then finds every drug product
+     * in that group that has a current active status, the given DIN's own product included
+     * when it is active. This is used to find therapeutically equivalent products (same
+     * ingredients, potentially different brands/manufacturers).</p>
      *
      * <p>A database failure propagates. The interaction check is this lookup's caller, and an
      * empty list there means "this drug has no classes to check", so a failed query answered
