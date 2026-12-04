@@ -20,6 +20,7 @@ import java.net.InetAddress;
 import java.net.UnknownHostException;
 import java.net.spi.InetAddressResolver;
 import java.net.spi.InetAddressResolverProvider;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Queue;
 import java.util.concurrent.ConcurrentLinkedQueue;
@@ -40,9 +41,31 @@ public final class RecordingResolverProvider extends InetAddressResolverProvider
 
     private static final Queue<String> LOOKUPS = new ConcurrentLinkedQueue<>();
 
+    /** Names this thread looks up while {@link #lookupsDuring} runs its action; null otherwise. */
+    private static final ThreadLocal<List<String>> RECORDING = new ThreadLocal<>();
+
     /** Every host name looked up in this JVM so far, in order. */
     public static List<String> lookups() {
         return List.copyOf(LOOKUPS);
+    }
+
+    /**
+     * The host names this thread asked the resolver for while {@code action} ran, in order.
+     *
+     * <p>Assert on this rather than on {@link #lookups()}: the JVM-wide list also holds names
+     * that earlier tests resolved, such as {@code localhost} for an HTTP client, so it would fail
+     * a parser that resolved nothing. Only the calling thread is recorded, because the JDK
+     * resolves on the thread that asked.</p>
+     */
+    public static List<String> lookupsDuring(Runnable action) {
+        List<String> seen = new ArrayList<>();
+        RECORDING.set(seen);
+        try {
+            action.run();
+        } finally {
+            RECORDING.remove();
+        }
+        return List.copyOf(seen);
     }
 
     /**
@@ -70,6 +93,10 @@ public final class RecordingResolverProvider extends InetAddressResolverProvider
             public Stream<InetAddress> lookupByName(String host, LookupPolicy lookupPolicy)
                     throws UnknownHostException {
                 LOOKUPS.add(host);
+                List<String> recording = RECORDING.get();
+                if (recording != null) {
+                    recording.add(host);
+                }
                 if (host.startsWith(".") || host.indexOf(':') >= 0 || host.endsWith(".invalid")) {
                     throw new UnknownHostException(host);
                 }

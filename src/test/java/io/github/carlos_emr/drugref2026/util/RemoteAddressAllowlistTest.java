@@ -18,6 +18,8 @@ package io.github.carlos_emr.drugref2026.util;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import java.util.List;
+
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -110,6 +112,19 @@ class RemoteAddressAllowlistTest {
         assertThat(allowlist.allows("192.0.2.7")).isFalse();
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"192.0.2.7%zone:1/96", "192.0.2.7%eth0", "192.0.2.0%eth0/24", "[192.0.2.7%a:b]/128"})
+    @DisplayName("should skip an IPv4 entry that carries a zone, whose colon must not make it read as mapped IPv6")
+    void shouldIgnoreEntry_whenIpv4LiteralCarriesZone(String entry) {
+        // A zone belongs to IPv6 text only. Read as "192.0.2.7" plus a mapped-IPv6 prefix, the
+        // first entry would become 0.0.0.0/0 and admit every IPv4 caller.
+        RemoteAddressAllowlist allowlist = RemoteAddressAllowlist.loopbackAnd(entry);
+
+        assertThat(allowlist).hasToString("loopback");
+        assertThat(allowlist.allows("198.51.100.1")).isFalse();
+        assertThat(allowlist.allows("192.0.2.7")).isFalse();
+    }
+
     @Test
     @DisplayName("should match a bare address exactly and accept commas and spaces between entries")
     void shouldMatchExactAddress_whenEntryHasNoPrefix() {
@@ -142,8 +157,12 @@ class RemoteAddressAllowlistTest {
 
         // "localhost" resolves to loopback: admitting it would mean a DNS lookup on every request
         // and trusting whatever the resolver says. The container only ever reports literals.
-        assertThat(RemoteAddressAllowlist.loopbackAnd("0.0.0.0/0").allows(peer)).isFalse();
-        assertThat(RecordingResolverProvider.lookups()).doesNotContain(peer);
+        RemoteAddressAllowlist everyone = RemoteAddressAllowlist.loopbackAnd("0.0.0.0/0");
+
+        List<String> resolved = RecordingResolverProvider.lookupsDuring(
+                () -> assertThat(everyone.allows(peer)).isFalse());
+
+        assertThat(resolved).isEmpty();
     }
 
     @ParameterizedTest
@@ -154,9 +173,12 @@ class RemoteAddressAllowlistTest {
         // throws if it is none; text starting with anything else it looks up in DNS.
         RecordingResolverProvider.assertInstalled();
 
-        assertThat(RemoteAddressAllowlist.loopbackAnd("0.0.0.0/0, ::/0").allows(text)).isFalse();
-        assertThat(RemoteAddressAllowlist.loopbackAnd(text + ", " + text + "/8")).hasToString("loopback");
-        assertThat(RecordingResolverProvider.lookups()).doesNotContain(text);
+        List<String> resolved = RecordingResolverProvider.lookupsDuring(() -> {
+            assertThat(RemoteAddressAllowlist.loopbackAnd("0.0.0.0/0, ::/0").allows(text)).isFalse();
+            assertThat(RemoteAddressAllowlist.loopbackAnd(text + ", " + text + "/8")).hasToString("loopback");
+        });
+
+        assertThat(resolved).isEmpty();
     }
 
     @ParameterizedTest

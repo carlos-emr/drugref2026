@@ -166,18 +166,8 @@ public final class RemoteAddressAllowlist {
      * @return the address, or {@code null} if {@code text} is not an address literal
      */
     static InetAddress parseLiteral(String text) {
-        if (text == null) {
-            return null;
-        }
-        String literal = text.trim();
-        if (literal.length() > 2 && literal.startsWith("[") && literal.endsWith("]")) {
-            literal = literal.substring(1, literal.length() - 1);
-        }
-        int zone = literal.indexOf('%');
-        if (zone >= 0) {
-            literal = literal.substring(0, zone);
-        }
-        if (literal.isEmpty()) {
+        String literal = literalText(text);
+        if (literal == null) {
             return null;
         }
         try {
@@ -213,6 +203,32 @@ public final class RemoteAddressAllowlist {
         }
     }
 
+    /**
+     * The address part of {@code text}: trimmed, without surrounding brackets or a {@code %zone}
+     * suffix. Both {@link #parseLiteral} and the IPv4-mapped prefix rule read this, never the raw
+     * text, so a colon inside a zone cannot make an IPv4 entry look like IPv6.
+     *
+     * @return the address text, or {@code null} if nothing is left or a zone follows text with no
+     *         colon (a zone belongs to an IPv6 address only)
+     */
+    private static String literalText(String text) {
+        if (text == null) {
+            return null;
+        }
+        String literal = text.trim();
+        if (literal.length() > 2 && literal.startsWith("[") && literal.endsWith("]")) {
+            literal = literal.substring(1, literal.length() - 1);
+        }
+        int zone = literal.indexOf('%');
+        if (zone >= 0) {
+            literal = literal.substring(0, zone);
+            if (literal.indexOf(':') < 0) {
+                return null;
+            }
+        }
+        return literal.isEmpty() ? null : literal;
+    }
+
     private static boolean isHexDigit(char c) {
         return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
     }
@@ -235,7 +251,7 @@ public final class RemoteAddressAllowlist {
                     return null;
                 }
                 int written = Integer.parseInt(bits);
-                if (network.length == 4 && addressText.indexOf(':') >= 0) {
+                if (network.length == 4 && literalText(addressText).indexOf(':') >= 0) {
                     // An IPv4-mapped IPv6 literal (::ffff:a.b.c.d) parses to the IPv4 address it
                     // carries, but its prefix was written in IPv6 bits: /96 to /128 cover the mapped
                     // block and become /0 to /32. A shorter prefix reaches past ::ffff:0:0/96 into
