@@ -88,8 +88,11 @@ health checks use.
 
 Both settings take IP addresses and CIDR ranges, IPv4 and IPv6, separated by commas
 (`10.0.0.0/8,fd00::/8,192.0.2.7`). Loopback is always allowed and need not be listed.
-Host names are not accepted. The servlet logs and skips an entry that does not parse,
-so a typo narrows access instead of widening it. An address in
+Host names are not accepted, and no entry or caller address is ever looked up in DNS.
+An IPv4-mapped IPv6 range is read as written, in IPv6 bits: `::ffff:192.0.2.0/120`
+covers 192.0.2.0 to 192.0.2.255, and a prefix outside 96 to 128 is refused. The servlet
+logs and skips an entry that does not parse, so a typo narrows access instead of
+widening it. An address in
 `drugref.adminAllowedRemoteAddresses` must also be admitted by
 `drugref.allowedRemoteAddresses`: an administrator-listed address that is not, is not an
 administrator, even when its requests carry the shared secret.

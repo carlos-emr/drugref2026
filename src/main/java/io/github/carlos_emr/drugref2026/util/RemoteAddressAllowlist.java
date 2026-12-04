@@ -77,7 +77,8 @@ public final class RemoteAddressAllowlist {
                 Range range = Range.parse(entry);
                 if (range == null) {
                     logger.error("DrugRef: ignoring remote address entry [" + entry + "]: expected an IP"
-                            + " address or a CIDR range such as 10.0.0.0/8 (host names are not accepted)");
+                            + " address or a CIDR range such as 10.0.0.0/8 (host names are not accepted;"
+                            + " an IPv4-mapped range such as ::ffff:10.0.0.0/104 needs a prefix of 96 to 128)");
                 } else {
                     ranges.add(range);
                 }
@@ -156,9 +157,11 @@ public final class RemoteAddressAllowlist {
      *
      * <p>{@link InetAddress#getByName} falls back to DNS for anything it does not read as a
      * literal, including out-of-range dotted quads such as {@code 999.1.1.1}. IPv4 is therefore
-     * parsed here; IPv6 is handed to the JDK only when it contains a colon, which makes the JDK
-     * parse it as a literal or fail, never look it up. An IPv4-mapped IPv6 address comes back as
-     * the IPv4 address it carries, so IPv4 ranges cover it.</p>
+     * parsed here. IPv6 is handed to the JDK only when it contains a colon, holds nothing but hex
+     * digits, colons and dots, and starts with a hex digit or a colon: the JDK parses such text as
+     * a literal or throws, and never looks it up. (It would resolve text starting with anything
+     * else, such as {@code .:}, as a host name.) An IPv4-mapped IPv6 address comes back as the
+     * IPv4 address it carries, so IPv4 ranges cover it.</p>
      *
      * @return the address, or {@code null} if {@code text} is not an address literal
      */
@@ -181,10 +184,14 @@ public final class RemoteAddressAllowlist {
             if (literal.indexOf(':') >= 0) {
                 for (int i = 0; i < literal.length(); i++) {
                     char c = literal.charAt(i);
-                    boolean hex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
-                    if (!hex && c != ':' && c != '.') {
+                    if (!isHexDigit(c) && c != ':' && c != '.') {
                         return null;
                     }
+                }
+                // Mirrors the JDK's own test for "try this as a literal": anything else goes to DNS.
+                char first = literal.charAt(0);
+                if (!isHexDigit(first) && first != ':') {
+                    return null;
                 }
                 return InetAddress.getByName(literal);
             }
@@ -206,12 +213,17 @@ public final class RemoteAddressAllowlist {
         }
     }
 
+    private static boolean isHexDigit(char c) {
+        return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+    }
+
     /** One configured entry: a network address and how many leading bits of it must match. */
     private record Range(String text, byte[] network, int prefixLength) {
 
         static Range parse(String entry) {
             int slash = entry.indexOf('/');
-            InetAddress address = parseLiteral(slash < 0 ? entry : entry.substring(0, slash));
+            String addressText = slash < 0 ? entry : entry.substring(0, slash);
+            InetAddress address = parseLiteral(addressText);
             if (address == null) {
                 return null;
             }
@@ -219,10 +231,24 @@ public final class RemoteAddressAllowlist {
             int prefixLength = network.length * 8;
             if (slash >= 0) {
                 String bits = entry.substring(slash + 1);
-                if (!bits.matches("\\d{1,3}") || Integer.parseInt(bits) > prefixLength) {
+                if (!bits.matches("\\d{1,3}")) {
                     return null;
                 }
-                prefixLength = Integer.parseInt(bits);
+                int written = Integer.parseInt(bits);
+                if (network.length == 4 && addressText.indexOf(':') >= 0) {
+                    // An IPv4-mapped IPv6 literal (::ffff:a.b.c.d) parses to the IPv4 address it
+                    // carries, but its prefix was written in IPv6 bits: /96 to /128 cover the mapped
+                    // block and become /0 to /32. A shorter prefix reaches past ::ffff:0:0/96 into
+                    // other IPv6 space, so the entry is refused rather than read as an IPv4 prefix.
+                    if (written < 96 || written > 128) {
+                        return null;
+                    }
+                    written -= 96;
+                }
+                if (written > prefixLength) {
+                    return null;
+                }
+                prefixLength = written;
             }
             return new Range(entry, network, prefixLength);
         }

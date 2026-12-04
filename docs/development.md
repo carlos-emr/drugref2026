@@ -159,7 +159,10 @@ Current test coverage includes:
   the optional shared secret (right, wrong, too short, never administrative),
   administrative methods, the 256 KiB body cap (413) and GET still answering 405
 - `SimpleXmlRpcServerTest`, `DrugrefRemoteMethodsTest` -- which methods are callable
-- `RemoteAddressAllowlistTest` -- loopback and CIDR matching, no DNS lookups
+- `RemoteAddressAllowlistTest` -- loopback and CIDR matching (IPv4-mapped ranges included),
+  log-safe addresses, and no DNS lookups, checked against a recording resolver
+  (`RecordingResolverProvider`, registered for the test JVM in
+  `src/test/resources/META-INF/services`)
 - `ContextDescriptorTest` -- `META-INF/context.xml` parsed by Tomcat's own digester
   (no address valve), and the WAR serving nothing but `DrugrefService`
 
