@@ -19,38 +19,40 @@ package io.github.carlos_emr.drugref2026;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import java.io.File;
-import java.util.Arrays;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.List;
+import java.util.stream.IntStream;
+import java.util.stream.Stream;
 
 import javax.xml.parsers.DocumentBuilderFactory;
 
-import org.apache.catalina.Valve;
+import org.apache.catalina.Context;
 import org.apache.catalina.core.StandardContext;
 import org.apache.catalina.startup.ContextConfig;
-import org.apache.catalina.valves.RemoteCIDRValve;
+import org.apache.catalina.valves.RequestFilterValve;
 import org.apache.tomcat.util.digester.Digester;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.parallel.ResourceLock;
-import org.junit.jupiter.api.parallel.Resources;
 import org.w3c.dom.Element;
+import org.w3c.dom.NodeList;
 
 /**
- * The WAR's own context descriptor, read by Tomcat's own context digester.
+ * The WAR's own context descriptor, read by Tomcat's own context digester, and the web
+ * application it describes.
  *
- * <p>Its address valve once declared {@code allow="${drugref.allowedRemoteAddresses:127.0.0.1/32,::1/128}"}.
- * Tomcat's placeholder default separator is {@code :-}, not {@code :}, so Tomcat looked up a property
- * named after the whole expression, found none and passed the text through unresolved. The valve then
- * rejected the list as unparseable, was left with no allowed range at all, and refused every caller,
- * loopback included, while the {@code -D} override its comment advertised could never take effect.
- * An XML check cannot see that; only Tomcat's own parser can, so that is what these tests use.
+ * <p>DrugrefService is the WAR's access control: it applies the address lists from a system
+ * property or {@code drugref2.properties}, the optional shared secret and the GET answer. An
+ * address valve in this descriptor ran before it and saw none of that, so it refused callers the
+ * servlet would admit. The descriptor therefore declares no address valve, which is safe only
+ * while the servlet is the one thing the WAR serves; the last test here holds that line.</p>
  */
 @DisplayName("META-INF/context.xml")
-@ResourceLock(Resources.SYSTEM_PROPERTIES)
 class ContextDescriptorTest {
 
-    private static final File DESCRIPTOR = new File("src/main/webapp/META-INF/context.xml");
-    private static final String ALLOWED = "drugref.allowedRemoteAddresses";
+    private static final File WEBAPP = new File("src/main/webapp");
+    private static final File DESCRIPTOR = new File(WEBAPP, "META-INF/context.xml");
 
     /** Exposes the digester Tomcat builds for context descriptors. */
     private static final class DescriptorDigester extends ContextConfig {
@@ -59,55 +61,26 @@ class ContextDescriptorTest {
         }
     }
 
-    private static RemoteCIDRValve parsedValve() throws Exception {
-        StandardContext context = new StandardContext();
+    /**
+     * Applies the WAR's descriptor to {@code context} exactly as Tomcat's context digester does
+     * when it deploys the WAR without an external descriptor.
+     */
+    static void applyWarDescriptor(Context context) throws Exception {
         Digester digester = new DescriptorDigester().digester();
         digester.push(context);
         digester.parse(DESCRIPTOR);
-        List<Valve> valves = Arrays.asList(context.getPipeline().getValves());
-        return valves.stream()
-                .filter(RemoteCIDRValve.class::isInstance)
-                .map(RemoteCIDRValve.class::cast)
-                .findFirst()
-                .orElseThrow(() -> new AssertionError("no RemoteCIDRValve in " + DESCRIPTOR));
     }
 
     @Test
-    @DisplayName("should admit loopback callers and nobody else when no addresses are configured")
-    void shouldAllowOnlyLoopback_whenNoAddressesConfigured() throws Exception {
-        System.clearProperty(ALLOWED);
+    @DisplayName("should declare no address valve, so the servlet's own gate decides every request")
+    void shouldDeclareNoAddressValve_forWarDescriptor() throws Exception {
+        StandardContext context = new StandardContext();
 
-        RemoteCIDRValve valve = parsedValve();
+        applyWarDescriptor(context);
 
-        // Tomcat reports the IPv6 loopback in its long form.
-        assertThat(valve.isAllowed("127.0.0.1")).isTrue();
-        assertThat(valve.isAllowed("0:0:0:0:0:0:0:1")).isTrue();
-        assertThat(valve.isAllowed("10.0.0.5")).isFalse();
-        assertThat(valve.isAllowed("192.168.1.20")).isFalse();
-    }
-
-    @Test
-    @DisplayName("should add the addresses an operator sets in drugref.allowedRemoteAddresses to loopback")
-    void shouldAddConfiguredAddresses_whenSystemPropertyIsSet() throws Exception {
-        String previous = System.getProperty(ALLOWED);
-        try {
-            System.setProperty(ALLOWED, "10.0.0.0/8,fd00::/8");
-
-            RemoteCIDRValve valve = parsedValve();
-
-            assertThat(valve.isAllowed("10.1.2.3")).isTrue();
-            assertThat(valve.isAllowed("fd00:0:0:0:0:0:0:5")).isTrue();
-            // The property adds to loopback rather than replacing it, as it does for the
-            // servlet's own gate: one setting means the same thing at both gates.
-            assertThat(valve.isAllowed("127.0.0.1")).isTrue();
-            assertThat(valve.isAllowed("192.168.1.20")).isFalse();
-        } finally {
-            if (previous == null) {
-                System.clearProperty(ALLOWED);
-            } else {
-                System.setProperty(ALLOWED, previous);
-            }
-        }
+        // RemoteCIDRValve, RemoteAddrValve and RemoteHostValve all extend RequestFilterValve.
+        assertThat(context.getPipeline().getValves())
+                .noneMatch(RequestFilterValve.class::isInstance);
     }
 
     @Test
@@ -120,5 +93,40 @@ class ContextDescriptorTest {
 
         assertThat(context.getTagName()).isEqualTo("Context");
         assertThat(context.hasAttribute("path")).isFalse();
+    }
+
+    @Test
+    @DisplayName("should serve nothing but DrugrefService, the one resource whose gate is the servlet")
+    void shouldExposeOnlyDrugrefService_forWholeWar() throws Exception {
+        // Without a valve, a servlet, filter, JSP or static page added to this WAR would be open
+        // to every address. Adding one must come with its own gate (or a valve) and a change here.
+        Element webApp = DocumentBuilderFactory.newInstance().newDocumentBuilder()
+                .parse(new File(WEBAPP, "WEB-INF/web.xml")).getDocumentElement();
+
+        assertThat(texts(webApp, "servlet-class"))
+                .containsExactly(DrugrefService.class.getName());
+        assertThat(texts(webApp, "url-pattern")).containsExactly("/DrugrefService");
+        assertThat(webApp.getElementsByTagName("filter").getLength()).isZero();
+        assertThat(webApp.getElementsByTagName("jsp-file").getLength()).isZero();
+        assertThat(webApp.getElementsByTagName("welcome-file").getLength()).isZero();
+        assertThat(servedFiles()).isEmpty();
+    }
+
+    private static List<String> texts(Element root, String tag) {
+        NodeList nodes = root.getElementsByTagName(tag);
+        return IntStream.range(0, nodes.getLength())
+                .mapToObj(i -> nodes.item(i).getTextContent().trim())
+                .toList();
+    }
+
+    /** Files Tomcat's default servlet would serve: everything outside WEB-INF and META-INF. */
+    private static List<Path> servedFiles() throws IOException {
+        Path root = WEBAPP.toPath();
+        try (Stream<Path> files = Files.walk(root)) {
+            return files.filter(Files::isRegularFile)
+                    .map(root::relativize)
+                    .filter(file -> !file.startsWith("WEB-INF") && !file.startsWith("META-INF"))
+                    .toList();
+        }
     }
 }

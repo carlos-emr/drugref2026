@@ -51,8 +51,9 @@ import io.github.carlos_emr.drugref2026.util.XmlRpcUtils;
  *
  * <p>A {@link RemoteIpValve} trusting loopback sits in front, as on the CARLOS Debian host, so a
  * test presents a non-loopback client by sending {@code X-Forwarded-For}: the servlet then sees
- * that address in {@code getRemoteAddr()}, exactly as it sees a real remote peer. The handler is
- * a stub; the real one needs the drug database.</p>
+ * that address in {@code getRemoteAddr()}, exactly as it sees a real remote peer. Behind it the
+ * context carries whatever the WAR's {@code META-INF/context.xml} declares. The handler is a
+ * stub; the real one needs the drug database.</p>
  */
 @DisplayName("DrugrefService")
 class DrugrefServiceTest {
@@ -145,6 +146,9 @@ class DrugrefServiceTest {
         forwarded.setRemoteIpHeader("X-Forwarded-For");
         forwarded.setInternalProxies("127\\.0\\.0\\.1");
         context.getPipeline().addValve(forwarded);
+        // Then whatever the WAR's own META-INF/context.xml declares, as Tomcat applies it when no
+        // external descriptor replaces it: these tests are the WAR as shipped, not the servlet alone.
+        ContextDescriptorTest.applyWarDescriptor(context);
         Tomcat.addServlet(context, "DrugrefService", new TestableService(handler, settings));
         context.addServletMappingDecoded("/DrugrefService", "DrugrefService");
 

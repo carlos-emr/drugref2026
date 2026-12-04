@@ -66,8 +66,9 @@ import io.github.carlos_emr.drugref2026.util.SimpleXmlRpcServer;
  *
  * <p>Both address settings are read once, at servlet initialisation, from the JVM system
  * property of that name or else the entry of that name in {@code drugref2.properties}. The
- * system property also feeds the address valve in {@code META-INF/context.xml}, so one
- * {@code -D} setting widens both gates alike.
+ * WAR's {@code META-INF/context.xml} declares no address valve, so this servlet is the WAR's
+ * whole access control; an external context descriptor may still add a valve, which Tomcat
+ * applies before any of the checks above.
  *
  * @author jaygallagher
  */

@@ -20,6 +20,13 @@ XML-RPC carries no user credentials, so `DrugrefService` gates every POST itself
 | Method is on the remote list (`DrugrefRemoteMethods`) | always | fault code `0`, `No method '...' ... is available` (the same answer as a method that does not exist) |
 | Administrative method (`updateDB`, `getUpdateStatus`): caller is loopback, or its address is in both `drugref.adminAllowedRemoteAddresses` and `drugref.allowedRemoteAddresses` (the shared secret counts for neither) | loopback only | fault code `403` |
 
+These checks are the servlet's, and the WAR's own `META-INF/context.xml` adds none in
+front of them. An external context descriptor can: each CARLOS deployment installs one
+whose `RemoteCIDRValve` Tomcat applies first, and a caller it refuses gets HTTP 403
+before any check above, the shared secret included. A shared-secret client therefore
+also needs its address in such a valve where one is installed; see
+[configuration.md](configuration.md#context-descriptor).
+
 Only the methods documented below **without** a *Not remotely callable* note are
 on the remote list: the read-only lookups CARLOS calls, plus the two administrative
 methods. A public method added to `Drugref` is not callable until it is added to
