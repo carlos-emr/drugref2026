@@ -97,6 +97,22 @@ class XmlRpcUtilsTest {
         assertThat(value).isEqualTo("leaf");
     }
 
+    @Test
+    void deepestValueTheParserAdmitsByDefaultDecodes() throws Exception {
+        // methodCall, params and param take three element levels, and each value level three
+        // more (value, array, data), so the JDK's default jdk.xml.maxElementDepth of 100 admits an
+        // untyped value at the 33rd level and nothing deeper. The decoder must take all of it.
+        String request = "<?xml version=\"1.0\"?><methodCall><methodName>identify</methodName><params><param>"
+                + "<value><array><data>".repeat(32) + "<value>leaf</value>" + "</data></array></value>".repeat(32)
+                + "</param></params></methodCall>";
+
+        Object value = ((Vector<?>) XmlRpcUtils.parseRequest(request)[1]).get(0);
+        for (int level = 1; level < 33; level++) {
+            value = ((Vector<?>) value).get(0);
+        }
+        assertThat(value).isEqualTo("leaf");
+    }
+
     @ParameterizedTest
     @ValueSource(ints = {1, 10_000})
     void valueNestedPastTheDepthLimitIsAFault(int levelsPastTheLimit) throws Exception {
@@ -128,13 +144,16 @@ class XmlRpcUtilsTest {
                 + valueNested(depth) + "</param></params></methodCall>";
     }
 
-    /** A string at the bottom of {@code depth - 1} arrays: {@code depth} value elements in all. */
+    /**
+     * An untyped string at the bottom of {@code depth - 1} arrays: {@code depth} value elements in
+     * all, the shallowest XML that nests values that deep.
+     */
     static String valueNested(int depth) {
         StringBuilder xml = new StringBuilder();
         for (int level = 1; level < depth; level++) {
             xml.append("<value><array><data>");
         }
-        xml.append("<value><string>leaf</string></value>");
+        xml.append("<value>leaf</value>");
         for (int level = 1; level < depth; level++) {
             xml.append("</data></array></value>");
         }

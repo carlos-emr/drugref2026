@@ -115,9 +115,12 @@ public final class XmlRpcUtils {
      * The deepest a value may nest arrays and structs, counting the outermost value as one. CARLOS
      * and DrugRef exchange values a few levels deep; the limit stops a request of a few hundred
      * kilobytes from spending stack and parse work on thousands of levels before its method is
-     * looked up and authorized.
+     * looked up and authorized. It is the deepest the JDK's default {@code jdk.xml.maxElementDepth}
+     * (100) lets through: a call or response envelope takes three element levels and each value
+     * level three more, so an untyped value at the 33rd level sits at element depth 100. Every
+     * request the parser accepts by default therefore decodes as it did before the limit.
      */
-    static final int MAX_VALUE_DEPTH = 32;
+    static final int MAX_VALUE_DEPTH = 33;
 
     /** Creates a DocumentBuilderFactory with XXE protection enabled. */
     public static DocumentBuilderFactory createSafeDocumentBuilderFactory() throws Exception {
