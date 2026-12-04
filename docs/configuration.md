@@ -152,7 +152,8 @@ DrugRef refused every caller, loopback included.
 
 An external descriptor (`$CATALINA_BASE/conf/Catalina/localhost/drugref2.xml`)
 replaces the WAR's file entirely. The CARLOS Debian package, carlos-podman and the
-CARLOS devcontainer each install one with its own `RemoteCIDRValve`. Such a valve is
+devcontainer in the CARLOS repository (carlos-emr/carlos; this repository's own
+devcontainer deploys the WAR alone) each install one with its own `RemoteCIDRValve`. Such a valve is
 an extra address check that Tomcat applies first: keep its `allow` list in step with
 `drugref.allowedRemoteAddresses`, and include the address of any shared-secret
 client. The servlet's own checks apply either way.

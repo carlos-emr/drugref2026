@@ -103,6 +103,9 @@ class ContextDescriptorTest {
         Element webApp = DocumentBuilderFactory.newInstance().newDocumentBuilder()
                 .parse(new File(WEBAPP, "WEB-INF/web.xml")).getDocumentElement();
 
+        // metadata-complete: Tomcat then deploys nothing from @WebServlet, @WebFilter or
+        // @WebListener annotations or a library's web-fragment.xml, so web.xml is the whole list.
+        assertThat(webApp.getAttribute("metadata-complete")).isEqualTo("true");
         assertThat(texts(webApp, "servlet-class"))
                 .containsExactly(DrugrefService.class.getName());
         assertThat(texts(webApp, "url-pattern")).containsExactly("/DrugrefService");
