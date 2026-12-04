@@ -158,7 +158,7 @@ It performs pairwise comparisons across all drugs in a list and returns interact
 ## Security Features
 
 - **Caller gate**: `DrugrefService` admits loopback, `drugref.allowedRemoteAddresses`, and requests whose `X-DrugRef-Secret` header matches the optional `drugref.sharedSecret` (compared in constant time over SHA-256 digests); HTTP 403 otherwise; see [configuration.md](configuration.md#access-control)
-- **Request size cap**: bodies over 256 KiB are refused with HTTP 413 without being buffered
+- **Request size cap**: bodies over 256 KiB are refused with HTTP 413. A declared `Content-Length` over the cap is refused before any of the body is read; a chunked body is buffered up to 256 KiB plus one byte, and refused once that extra byte arrives
 - **Method allowlist**: only `DrugrefRemoteMethods` are remotely callable; `updateDB` and `getUpdateStatus` additionally need loopback or an address in both `drugref.adminAllowedRemoteAddresses` and `drugref.allowedRemoteAddresses` (the shared secret neither grants them nor stands in for the second list)
 - **XXE Prevention**: `DocumentBuilderFactory` disables DOCTYPE declarations and external entities in `XmlRpcUtils`
 - **Parameterized Queries**: JPA named parameters prevent SQL injection

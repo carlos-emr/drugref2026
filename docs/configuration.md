@@ -81,8 +81,9 @@ every POST, so it holds even where a context descriptor is missing or wrong:
    The shared secret does not grant them and does not stand in for
    `drugref.allowedRemoteAddresses` here.
 
-GET is not gated: it reaches no handler method and answers 405, which deployment
-health checks use.
+GET is not gated by the servlet: it reaches no handler method and answers 405 from
+any address, which deployment health checks use. Where an external descriptor adds an
+address valve, that valve answers 403 to an address it does not list, GET included.
 
 ### Settings
 

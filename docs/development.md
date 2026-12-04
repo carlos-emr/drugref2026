@@ -157,7 +157,9 @@ Current test coverage includes:
 - `DrugrefServiceTest` -- the endpoint in an embedded Tomcat, deployed with the WAR's
   own `META-INF/context.xml`: address gate (403),
   the optional shared secret (right, wrong, too short, never administrative),
-  administrative methods, the 256 KiB body cap (413) and GET still answering 405
+  administrative methods, the 256 KiB body cap (413, with the bytes the servlet read
+  counted), settings read from system properties and `drugref2.properties`, refusal
+  log lines, and GET still answering 405
 - `SimpleXmlRpcServerTest`, `DrugrefRemoteMethodsTest` -- which methods are callable
 - `RemoteAddressAllowlistTest` -- loopback and CIDR matching (IPv4-mapped ranges included),
   log-safe addresses, and no DNS lookups, checked against a recording resolver

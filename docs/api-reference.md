@@ -16,7 +16,7 @@ XML-RPC carries no user credentials, so `DrugrefService` gates every POST itself
 | Check | Default | Refusal |
 |-------|---------|---------|
 | Caller address is loopback or in `drugref.allowedRemoteAddresses`, or the `X-DrugRef-Secret` header matches `drugref.sharedSecret` | loopback only (no secret) | HTTP 403, body unread |
-| Request body is at most 256 KiB (262,144 bytes) | always | HTTP 413, dispatch never runs |
+| Request body is at most 256 KiB (262,144 bytes) | always | HTTP 413, dispatch never runs; a declared `Content-Length` over the cap is refused unread, a chunked body after at most 256 KiB + 1 byte is read |
 | Method is on the remote list (`DrugrefRemoteMethods`) | always | fault code `0`, `No method '...' ... is available` (the same answer as a method that does not exist) |
 | Administrative method (`updateDB`, `getUpdateStatus`): caller is loopback, or its address is in both `drugref.adminAllowedRemoteAddresses` and `drugref.allowedRemoteAddresses` (the shared secret counts for neither) | loopback only | fault code `403` |
 
@@ -30,7 +30,9 @@ also needs its address in such a valve where one is installed; see
 Only the methods documented below **without** a *Not remotely callable* note are
 on the remote list: the read-only lookups CARLOS calls, plus the two administrative
 methods. A public method added to `Drugref` is not callable until it is added to
-`DrugrefRemoteMethods`. GET is not gated and answers 405. See
+`DrugrefRemoteMethods`. The servlet does not gate GET: it answers 405 from any address
+(where an external descriptor's valve is installed, an address the valve does not list
+gets that valve's 403 instead). See
 [configuration.md](configuration.md#access-control) for the address settings and the
 shared secret.
 
