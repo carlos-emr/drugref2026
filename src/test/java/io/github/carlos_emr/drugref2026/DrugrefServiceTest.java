@@ -544,23 +544,43 @@ class DrugrefServiceTest {
     }
 
     @Test
-    @DisplayName("should answer 413 after reading at most one byte past the cap of a chunked body")
+    @DisplayName("should answer 413 after reading exactly one byte past the cap of a chunked body")
     void shouldRejectWithContentTooLarge_whenChunkedBodyExceedsCap() throws Exception {
         start(Map.of());
         byte[] request = methodCall("list_search_element3", "A".repeat(4 * CAP)).getBytes(StandardCharsets.UTF_8);
 
-        // No length up front: the body arrives chunked and only reading it reveals its size.
-        HttpResponse<String> response = http.send(HttpRequest.newBuilder(endpoint)
-                        .timeout(Duration.ofSeconds(20))
-                        .header("Content-Type", "text/xml")
-                        .POST(HttpRequest.BodyPublishers.ofInputStream(() -> new ByteArrayInputStream(request)))
-                        .build(),
-                HttpResponse.BodyHandlers.ofString());
+        HttpResponse<String> response = postChunked(request);
 
         assertThat(response.statusCode()).isEqualTo(413);
         assertThat(handler.lookups).hasValue(0);
-        // The body is four times the cap; the servlet stops as soon as it has seen one byte too many.
-        assertThat(bodyBytesRead.get()).isLessThanOrEqualTo(CAP + 1L);
+        // The body is four times the cap. The servlet reads until it has seen one byte too many
+        // and no further: fewer would mean it refused before measuring, more an unbounded read.
+        assertThat(bodyBytesRead).hasValue(CAP + 1L);
+    }
+
+    @Test
+    @DisplayName("should accept a chunked body of exactly the cap, since an unknown length alone is no reason to refuse")
+    void shouldAnswerXmlRpc_whenChunkedBodyIsExactlyTheCap() throws Exception {
+        start(Map.of());
+        String call = methodCall("list_search_element3", "ASA");
+        byte[] request = (call + " ".repeat(CAP - call.getBytes(StandardCharsets.UTF_8).length))
+                .getBytes(StandardCharsets.UTF_8);
+
+        HttpResponse<String> response = postChunked(request);
+
+        assertThat(response.statusCode()).isEqualTo(200);
+        assertThat(handler.lookups).hasValue(1);
+        assertThat(bodyBytesRead).hasValue(CAP);
+    }
+
+    /** POSTs with no Content-Length: the body arrives chunked and only reading it reveals its size. */
+    private HttpResponse<String> postChunked(byte[] body) throws Exception {
+        return http.send(HttpRequest.newBuilder(endpoint)
+                        .timeout(Duration.ofSeconds(20))
+                        .header("Content-Type", "text/xml")
+                        .POST(HttpRequest.BodyPublishers.ofInputStream(() -> new ByteArrayInputStream(body)))
+                        .build(),
+                HttpResponse.BodyHandlers.ofString());
     }
 
     @Test
@@ -626,6 +646,8 @@ class DrugrefServiceTest {
     void shouldAdmitSecretCaller_whenSecretComesFromPropertiesFile() throws Exception {
         systemProperty(SECRET, null);
         propertiesFileEntry(SECRET, GOOD_SECRET);
+        // An empty JVM list replaces any file entry: the peer can only get in through the secret.
+        systemProperty(ALLOWED, "");
         start(new ProductionSettingsService(handler));
 
         assertThat(post(methodCall("list_search_element3", "ASA"), REMOTE_PEER, GOOD_SECRET).statusCode())
@@ -640,6 +662,8 @@ class DrugrefServiceTest {
     void shouldRefuseSecretCaller_whenSecretIsOnlyASystemProperty() throws Exception {
         systemProperty(SECRET, GOOD_SECRET);
         propertiesFileEntry(SECRET, null);
+        // No address list either, so a 403 can only mean the JVM secret was ignored.
+        systemProperty(ALLOWED, "");
         start(new ProductionSettingsService(handler));
 
         assertThat(post(methodCall("list_search_element3", "ASA"), REMOTE_PEER, GOOD_SECRET).statusCode())
