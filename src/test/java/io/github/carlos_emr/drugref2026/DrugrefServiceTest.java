@@ -648,10 +648,13 @@ class DrugrefServiceTest {
     }
 
     @Test
-    @DisplayName("should keep answering GET with 405 from any address, which health checks rely on")
+    @DisplayName("should answer GET with 405 from any address under the WAR's own descriptor")
     void shouldAnswerGetWithMethodNotAllowed_forHealthProbesFromAnyAddress() throws Exception {
         // The CARLOS devcontainer CI probes GET from the container network's gateway and reads
         // 405 as "deployed"; a GET reaches no handler method, so the gate has nothing to guard.
+        // Scope: the WAR as shipped. An external descriptor's address valve (Debian, carlos-podman
+        // and the devcontainer each install one) runs first and answers an address it does not
+        // list with 403, GET included.
         start(Map.of());
 
         HttpResponse<String> response = http.send(HttpRequest.newBuilder(endpoint)
