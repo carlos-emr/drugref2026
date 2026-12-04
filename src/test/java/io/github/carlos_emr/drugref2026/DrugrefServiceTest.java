@@ -20,6 +20,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.io.ByteArrayInputStream;
+import java.io.IOException;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -27,20 +28,38 @@ import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.HashMap;
 import java.util.Hashtable;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Vector;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
+
+import jakarta.servlet.Filter;
+import jakarta.servlet.FilterChain;
+import jakarta.servlet.ReadListener;
+import jakarta.servlet.ServletException;
+import jakarta.servlet.ServletInputStream;
+import jakarta.servlet.ServletRequest;
+import jakarta.servlet.ServletResponse;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletRequestWrapper;
 
 import org.apache.catalina.Context;
 import org.apache.catalina.connector.Connector;
 import org.apache.catalina.startup.Tomcat;
 import org.apache.catalina.valves.RemoteIpValve;
+import org.apache.tomcat.util.descriptor.web.FilterDef;
+import org.apache.tomcat.util.descriptor.web.FilterMap;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.api.parallel.Resources;
 
+import io.github.carlos_emr.drugref2026.util.DrugrefProperties;
 import io.github.carlos_emr.drugref2026.util.LogCapture;
 import io.github.carlos_emr.drugref2026.util.SimpleXmlRpcServer;
 import io.github.carlos_emr.drugref2026.util.XmlRpcFaultException;
@@ -67,6 +86,8 @@ class DrugrefServiceTest {
     private static final String SECRET_HEADER = "X-DrugRef-Secret";
     /** A fresh value each run, so no secret-shaped literal sits in the source. */
     private static final String GOOD_SECRET = "FAKE-" + java.util.UUID.randomUUID();
+    /** Lock for tests that change the shared {@link DrugrefProperties} instance. */
+    private static final String DRUGREF_PROPERTIES = "drugref2.properties";
 
     /** Stands in for the Drugref handler; public so reflection can call it. */
     public static class Handler {
@@ -122,8 +143,86 @@ class DrugrefServiceTest {
         }
     }
 
+    /** The production servlet with only the handler replaced: settings come from the real readers. */
+    private static final class ProductionSettingsService extends DrugrefService {
+        private final transient Object handler;
+
+        ProductionSettingsService(Object handler) {
+            this.handler = handler;
+        }
+
+        @Override
+        Object createHandler() {
+            return handler;
+        }
+    }
+
+    /**
+     * Counts every request-body byte the servlet reads. It wraps the request before the servlet
+     * sees it, so the count is exactly what DrugrefService pulled from getInputStream().
+     */
+    private static final class BodyReadCounter implements Filter {
+        private final AtomicLong bytesRead;
+
+        BodyReadCounter(AtomicLong bytesRead) {
+            this.bytesRead = bytesRead;
+        }
+
+        @Override
+        public void doFilter(ServletRequest request, ServletResponse response, FilterChain chain)
+                throws IOException, ServletException {
+            chain.doFilter(new HttpServletRequestWrapper((HttpServletRequest) request) {
+                @Override
+                public ServletInputStream getInputStream() throws IOException {
+                    ServletInputStream body = super.getInputStream();
+                    return new ServletInputStream() {
+                        @Override
+                        public int read() throws IOException {
+                            int b = body.read();
+                            if (b >= 0) {
+                                bytesRead.incrementAndGet();
+                            }
+                            return b;
+                        }
+
+                        @Override
+                        public int read(byte[] buffer, int offset, int length) throws IOException {
+                            int n = body.read(buffer, offset, length);
+                            if (n > 0) {
+                                bytesRead.addAndGet(n);
+                            }
+                            return n;
+                        }
+
+                        @Override
+                        public boolean isFinished() {
+                            return body.isFinished();
+                        }
+
+                        @Override
+                        public boolean isReady() {
+                            return body.isReady();
+                        }
+
+                        @Override
+                        public void setReadListener(ReadListener listener) {
+                            body.setReadListener(listener);
+                        }
+                    };
+                }
+            }, response);
+        }
+    }
+
     @TempDir
     Path baseDir;
+
+    /** Request-body bytes the servlet has read, across the test. */
+    private final AtomicLong bodyBytesRead = new AtomicLong();
+
+    /** JVM properties and drugref2.properties entries a test changed, with their earlier values. */
+    private final Map<String, Optional<String>> jvmBefore = new HashMap<>();
+    private final Map<String, Optional<String>> fileBefore = new HashMap<>();
 
     private final Handler handler = new Handler();
     private final HttpClient http = HttpClient.newBuilder()
@@ -135,6 +234,10 @@ class DrugrefServiceTest {
     private URI endpoint;
 
     private void start(Map<String, String> settings) throws Exception {
+        start(new TestableService(handler, settings));
+    }
+
+    private void start(DrugrefService service) throws Exception {
         tomcat = new Tomcat();
         tomcat.setBaseDir(baseDir.toString());
         tomcat.setPort(0);
@@ -149,7 +252,15 @@ class DrugrefServiceTest {
         // Then whatever the WAR's own META-INF/context.xml declares, as Tomcat applies it when no
         // external descriptor replaces it: these tests are the WAR as shipped, not the servlet alone.
         ContextDescriptorTest.applyWarDescriptor(context);
-        Tomcat.addServlet(context, "DrugrefService", new TestableService(handler, settings));
+        FilterDef counter = new FilterDef();
+        counter.setFilterName("bodyReadCounter");
+        counter.setFilter(new BodyReadCounter(bodyBytesRead));
+        context.addFilterDef(counter);
+        FilterMap counted = new FilterMap();
+        counted.setFilterName("bodyReadCounter");
+        counted.addURLPattern("/*");
+        context.addFilterMap(counted);
+        Tomcat.addServlet(context, "DrugrefService", service);
         context.addServletMappingDecoded("/DrugrefService", "DrugrefService");
 
         tomcat.start();
@@ -161,6 +272,47 @@ class DrugrefServiceTest {
         if (tomcat != null) {
             tomcat.stop();
             tomcat.destroy();
+        }
+    }
+
+    /** Puts back every setting the test changed, whether or not it passed. */
+    @AfterEach
+    void restoreSettings() {
+        jvmBefore.forEach((name, value) -> {
+            if (value.isPresent()) {
+                System.setProperty(name, value.get());
+            } else {
+                System.clearProperty(name);
+            }
+        });
+        DrugrefProperties file = DrugrefProperties.getInstance();
+        fileBefore.forEach((name, value) -> {
+            if (value.isPresent()) {
+                file.setProperty(name, value.get());
+            } else {
+                file.remove(name);
+            }
+        });
+    }
+
+    /** Sets (or, for {@code null}, clears) a JVM system property until the test ends. */
+    private void systemProperty(String name, String value) {
+        jvmBefore.putIfAbsent(name, Optional.ofNullable(System.getProperty(name)));
+        if (value == null) {
+            System.clearProperty(name);
+        } else {
+            System.setProperty(name, value);
+        }
+    }
+
+    /** Sets (or, for {@code null}, removes) a drugref2.properties entry until the test ends. */
+    private void propertiesFileEntry(String name, String value) {
+        DrugrefProperties file = DrugrefProperties.getInstance();
+        fileBefore.putIfAbsent(name, Optional.ofNullable(file.getProperty(name)));
+        if (value == null) {
+            file.remove(name);
+        } else {
+            file.setProperty(name, value);
         }
     }
 
@@ -378,22 +530,24 @@ class DrugrefServiceTest {
     }
 
     @Test
-    @DisplayName("should answer 413 without dispatching when the declared length exceeds the cap")
+    @DisplayName("should answer 413 without reading a byte of a body whose declared length exceeds the cap")
     void shouldRejectWithContentTooLarge_whenContentLengthExceedsCap() throws Exception {
         start(Map.of());
-        String request = methodCall("list_search_element3", "A".repeat(CAP));
+        String request = methodCall("list_search_element3", "A".repeat(4 * CAP));
 
         HttpResponse<String> response = post(request, null);
 
         assertThat(response.statusCode()).isEqualTo(413);
         assertThat(handler.lookups).hasValue(0);
+        // Refused on the Content-Length header alone.
+        assertThat(bodyBytesRead).hasValue(0);
     }
 
     @Test
-    @DisplayName("should answer 413 without dispatching when a chunked body runs past the cap")
+    @DisplayName("should answer 413 after reading at most one byte past the cap of a chunked body")
     void shouldRejectWithContentTooLarge_whenChunkedBodyExceedsCap() throws Exception {
         start(Map.of());
-        byte[] request = methodCall("list_search_element3", "A".repeat(CAP)).getBytes(StandardCharsets.UTF_8);
+        byte[] request = methodCall("list_search_element3", "A".repeat(4 * CAP)).getBytes(StandardCharsets.UTF_8);
 
         // No length up front: the body arrives chunked and only reading it reveals its size.
         HttpResponse<String> response = http.send(HttpRequest.newBuilder(endpoint)
@@ -405,6 +559,8 @@ class DrugrefServiceTest {
 
         assertThat(response.statusCode()).isEqualTo(413);
         assertThat(handler.lookups).hasValue(0);
+        // The body is four times the cap; the servlet stops as soon as it has seen one byte too many.
+        assertThat(bodyBytesRead.get()).isLessThanOrEqualTo(CAP + 1L);
     }
 
     @Test
@@ -419,6 +575,76 @@ class DrugrefServiceTest {
 
         assertThat(response.statusCode()).isEqualTo(200);
         assertThat(handler.lookups).hasValue(1);
+    }
+
+    @Test
+    @ResourceLock(Resources.SYSTEM_PROPERTIES)
+    @ResourceLock(DRUGREF_PROPERTIES)
+    @DisplayName("should take both address lists from drugref2.properties when no system property is set")
+    void shouldAdmitCallers_whenAddressListsComeFromPropertiesFile() throws Exception {
+        systemProperty(ALLOWED, null);
+        systemProperty(ADMIN_ALLOWED, null);
+        propertiesFileEntry(ALLOWED, "203.0.113.0/24");
+        propertiesFileEntry(ADMIN_ALLOWED, REMOTE_PEER);
+        start(new ProductionSettingsService(handler));
+
+        assertThat(post(methodCall("list_search_element3", "ASA"), REMOTE_PEER).statusCode()).isEqualTo(200);
+        assertThat(XmlRpcUtils.parseResponse(post(methodCall("updateDB"), REMOTE_PEER).body())).isEqualTo("running");
+        assertThat(handler.rebuilds).hasValue(1);
+    }
+
+    @Test
+    @ResourceLock(Resources.SYSTEM_PROPERTIES)
+    @ResourceLock(DRUGREF_PROPERTIES)
+    @DisplayName("should take the caller list from the JVM system property")
+    void shouldAdmitCaller_whenAllowlistComesFromSystemProperty() throws Exception {
+        systemProperty(ALLOWED, "203.0.113.0/24");
+        propertiesFileEntry(ALLOWED, null);
+        start(new ProductionSettingsService(handler));
+
+        assertThat(post(methodCall("list_search_element3", "ASA"), REMOTE_PEER).statusCode()).isEqualTo(200);
+        assertThat(handler.lookups).hasValue(1);
+    }
+
+    @Test
+    @ResourceLock(Resources.SYSTEM_PROPERTIES)
+    @ResourceLock(DRUGREF_PROPERTIES)
+    @DisplayName("should let the system property replace, not add to, the drugref2.properties entry")
+    void shouldPreferSystemProperty_whenBothSourcesSetAddresses() throws Exception {
+        systemProperty(ALLOWED, "198.51.100.0/24");
+        propertiesFileEntry(ALLOWED, "203.0.113.0/24");
+        start(new ProductionSettingsService(handler));
+
+        assertThat(post(methodCall("list_search_element3", "ASA"), REMOTE_PEER).statusCode()).isEqualTo(403);
+        assertThat(post(methodCall("list_search_element3", "ASA"), "198.51.100.4").statusCode()).isEqualTo(200);
+    }
+
+    @Test
+    @ResourceLock(Resources.SYSTEM_PROPERTIES)
+    @ResourceLock(DRUGREF_PROPERTIES)
+    @DisplayName("should take the shared secret from drugref2.properties")
+    void shouldAdmitSecretCaller_whenSecretComesFromPropertiesFile() throws Exception {
+        systemProperty(SECRET, null);
+        propertiesFileEntry(SECRET, GOOD_SECRET);
+        start(new ProductionSettingsService(handler));
+
+        assertThat(post(methodCall("list_search_element3", "ASA"), REMOTE_PEER, GOOD_SECRET).statusCode())
+                .isEqualTo(200);
+        assertThat(handler.lookups).hasValue(1);
+    }
+
+    @Test
+    @ResourceLock(Resources.SYSTEM_PROPERTIES)
+    @ResourceLock(DRUGREF_PROPERTIES)
+    @DisplayName("should ignore a shared secret set as a system property, which the process list would show")
+    void shouldRefuseSecretCaller_whenSecretIsOnlyASystemProperty() throws Exception {
+        systemProperty(SECRET, GOOD_SECRET);
+        propertiesFileEntry(SECRET, null);
+        start(new ProductionSettingsService(handler));
+
+        assertThat(post(methodCall("list_search_element3", "ASA"), REMOTE_PEER, GOOD_SECRET).statusCode())
+                .isEqualTo(403);
+        assertThat(handler.lookups).hasValue(0);
     }
 
     @Test
