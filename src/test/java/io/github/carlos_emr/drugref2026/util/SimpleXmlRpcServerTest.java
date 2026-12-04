@@ -76,6 +76,23 @@ class SimpleXmlRpcServerTest {
     }
 
     @Test
+    @DisplayName("should fault without invoking anything when a parameter is nested thousands of levels deep")
+    void shouldFaultWithoutInvoking_whenAParameterIsNestedThousandsOfLevelsDeep() throws Exception {
+        // About 430 KB: the servlet's wire limit refuses it first, but execute() must not depend
+        // on that. Whichever refuses it (the parser's depth limit or the decoder's), the caller
+        // gets a fault and the administrative method never runs.
+        String request = "<?xml version=\"1.0\"?><methodCall><methodName>updateDB</methodName><params><param>"
+                + XmlRpcUtilsTest.valueNested(10_000) + "</param></params></methodCall>";
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+
+        server.execute(request.getBytes(StandardCharsets.UTF_8), out, true, CALLER);
+
+        assertThatThrownBy(() -> XmlRpcUtils.parseResponse(out.toString(StandardCharsets.UTF_8)))
+                .isInstanceOf(XmlRpcFaultException.class);
+        assertThat(handler.rebuilds).hasValue(0);
+    }
+
+    @Test
     @DisplayName("should invoke a listed read-only method for any admitted caller")
     void shouldInvokeReadOnlyMethod_whenListed() throws Exception {
         assertThat(call("identify", false)).isEqualTo("stub drugref");
