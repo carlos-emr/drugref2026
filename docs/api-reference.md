@@ -18,7 +18,7 @@ XML-RPC carries no user credentials, so `DrugrefService` gates every POST itself
 | Caller address is loopback or in `drugref.allowedRemoteAddresses`, or the `X-DrugRef-Secret` header matches `drugref.sharedSecret` | loopback only (no secret) | HTTP 403, body unread |
 | Request body is at most 256 KiB (262,144 bytes) | always | HTTP 413, dispatch never runs |
 | Method is on the remote list (`DrugrefRemoteMethods`) | always | fault code `0`, `No method '...' ... is available` (the same answer as a method that does not exist) |
-| Administrative method (`updateDB`, `getUpdateStatus`): caller is loopback or in `drugref.adminAllowedRemoteAddresses` (the shared secret does not count) | loopback only | fault code `403` |
+| Administrative method (`updateDB`, `getUpdateStatus`): caller is loopback, or its address is in both `drugref.adminAllowedRemoteAddresses` and `drugref.allowedRemoteAddresses` (the shared secret counts for neither) | loopback only | fault code `403` |
 
 Only the methods documented below **without** a *Not remotely callable* note are
 on the remote list: the read-only lookups CARLOS calls, plus the two administrative
@@ -219,11 +219,21 @@ Check for drug-drug interactions among a list of DINs (the patient's current med
 
 ## Database Management Methods
 
-`updateDB()` and `getUpdateStatus()` are **administrative**: they answer only callers on
-loopback or in `drugref.adminAllowedRemoteAddresses`, and fault with code `403` for any
-other caller, even one `drugref.allowedRemoteAddresses` or the shared secret admits. CARLOS calls both over
-loopback in its Debian and podman deployments. `getLastUpdateTime()` is an ordinary
-read-only method (CARLOS calls it on every prescription page load).
+`updateDB()` and `getUpdateStatus()` are **administrative**: they run only for a caller on
+loopback, or at an address listed in both `drugref.adminAllowedRemoteAddresses` and
+`drugref.allowedRemoteAddresses`. How another caller is refused depends on where it stops:
+
+- A caller the address gate refuses (not loopback, not in `drugref.allowedRemoteAddresses`,
+  no valid `X-DrugRef-Secret`) gets **HTTP 403** before its request is read, so it never
+  receives an XML-RPC response at all.
+- A caller the gate admits but who may not administer gets XML-RPC **fault code `403`**.
+  That covers an address in `drugref.allowedRemoteAddresses` only, and any caller admitted
+  by the shared secret alone, even when its address is in
+  `drugref.adminAllowedRemoteAddresses`.
+
+CARLOS calls both over loopback in its Debian and podman deployments.
+`getLastUpdateTime()` is an ordinary read-only method (CARLOS calls it on every
+prescription page load).
 
 ### `updateDB()`
 Trigger a full database update from Health Canada's DPD data. Launches `RxUpdateDBWorker` in a background thread.

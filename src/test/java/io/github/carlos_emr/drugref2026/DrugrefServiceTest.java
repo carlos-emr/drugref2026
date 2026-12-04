@@ -307,6 +307,30 @@ class DrugrefServiceTest {
     }
 
     @Test
+    @DisplayName("should not let the shared secret stand in for drugref.allowedRemoteAddresses of an administrator address")
+    void shouldRefuseUpdateDb_whenSecretCallerIsOnlyInAdministratorAllowlist() throws Exception {
+        // The address is administrator-listed but not an allowed caller, so only the secret got it
+        // past the caller gate. An administrator address must also be an allowed caller, and the
+        // secret grants read-only methods only: the secret plus the admin list is still not enough.
+        start(Map.of(ADMIN_ALLOWED, REMOTE_PEER, SECRET, GOOD_SECRET));
+
+        for (String method : new String[]{"updateDB", "getUpdateStatus"}) {
+            HttpResponse<String> response = post(methodCall(method), REMOTE_PEER, GOOD_SECRET);
+
+            assertThat(response.statusCode()).isEqualTo(200);
+            assertThatThrownBy(() -> XmlRpcUtils.parseResponse(response.body()))
+                    .isInstanceOfSatisfying(XmlRpcFaultException.class,
+                            fault -> assertThat(fault.code).isEqualTo(SimpleXmlRpcServer.FAULT_NOT_PERMITTED));
+        }
+        assertThat(handler.rebuilds).hasValue(0);
+
+        // The secret still admits that caller to the read-only lookups.
+        HttpResponse<String> lookup = post(methodCall("list_search_element3", "ASA"), REMOTE_PEER, GOOD_SECRET);
+        assertThat(lookup.statusCode()).isEqualTo(200);
+        assertThat(handler.lookups).hasValue(1);
+    }
+
+    @Test
     @DisplayName("should disable a configured secret shorter than 32 characters rather than accept it")
     void shouldRefuseWithForbidden_whenConfiguredSecretIsTooShort() throws Exception {
         start(Map.of(SECRET, "letmein"));

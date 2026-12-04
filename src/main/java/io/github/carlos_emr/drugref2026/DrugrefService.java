@@ -57,8 +57,9 @@ import io.github.carlos_emr.drugref2026.util.SimpleXmlRpcServer;
  *   <li>The body may not exceed {@link #MAX_REQUEST_BYTES}; a longer one gets HTTP 413, checked
  *       against the declared length first and then by reading at most one byte past the cap.</li>
  *   <li>Only the methods in {@link DrugrefRemoteMethods} are callable, and the administrative
- *       ones ({@code updateDB}, {@code getUpdateStatus}) only from loopback or
- *       {@value #ADMIN_ALLOWED_REMOTE_ADDRESSES}; the shared secret does not grant them.</li>
+ *       ones ({@code updateDB}, {@code getUpdateStatus}) only from loopback or from an address in
+ *       both {@value #ADMIN_ALLOWED_REMOTE_ADDRESSES} and {@value #ALLOWED_REMOTE_ADDRESSES}.
+ *       The shared secret neither grants them nor stands in for the second list.</li>
  * </ol>
  * GET is not gated: it reaches no handler method and answers 405, which the CARLOS
  * deployment checks read as "deployed".
@@ -83,7 +84,8 @@ public class DrugrefService extends HttpServlet {
     /**
      * Setting listing the extra client addresses allowed to call the administrative methods.
      * Loopback is always allowed. An address listed here must also be admitted by
-     * {@value #ALLOWED_REMOTE_ADDRESSES}.
+     * {@value #ALLOWED_REMOTE_ADDRESSES}; a caller that only the shared secret admitted is not
+     * an administrator, whatever this list says.
      */
     public static final String ADMIN_ALLOWED_REMOTE_ADDRESSES = "drugref.adminAllowedRemoteAddresses";
 
@@ -169,7 +171,11 @@ public class DrugrefService extends HttpServlet {
     protected void doPost(HttpServletRequest request, HttpServletResponse response)
             throws ServletException, IOException {
         String peer = request.getRemoteAddr();
-        if (!callers.allows(peer) && !presentsSharedSecret(request)) {
+        // Kept apart from the secret: an administrator must be admitted by address, so a caller
+        // that only the secret let in never gets the administrative methods, whatever list
+        // drugref.adminAllowedRemoteAddresses puts its address on.
+        boolean admittedByAddress = callers.allows(peer);
+        if (!admittedByAddress && !presentsSharedSecret(request)) {
             logger.warn("DrugRef: refused an XML-RPC request from " + peer + ": not loopback, not in "
                     + ALLOWED_REMOTE_ADDRESSES + " and no valid " + SHARED_SECRET_HEADER);
             response.sendError(HttpServletResponse.SC_FORBIDDEN);
@@ -190,7 +196,7 @@ public class DrugrefService extends HttpServlet {
         }
 
         response.setContentType("text/xml");
-        xmlrpc.execute(body, response.getOutputStream(), administrators.allows(peer));
+        xmlrpc.execute(body, response.getOutputStream(), admittedByAddress && administrators.allows(peer));
     }
 
     /**

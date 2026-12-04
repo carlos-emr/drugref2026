@@ -35,9 +35,11 @@ Call the `updateDB()` method via XML-RPC. Returns `"running"` if started, `"upda
 This is the only supported trigger. CARLOS uses it (`RxDrugRef.updateDB()`, reached
 from **Administration → Update DrugRef Database**). It is an administrative method:
 DrugRef runs it only for a caller on loopback (how CARLOS reaches it in the Debian and
-podman deployments) or in `drugref.adminAllowedRemoteAddresses`, and answers anyone
-else with fault code 403. The same applies to `getUpdateStatus()`. See
-[configuration.md](configuration.md#access-control). The former `Update.jsp` browser
+podman deployments) or at an address in both `drugref.adminAllowedRemoteAddresses` and
+`drugref.allowedRemoteAddresses`. A caller the address gate admits but who may not
+administer (including one admitted only by the shared secret) gets fault code 403; a
+caller the gate refuses gets HTTP 403 and no XML-RPC response. The same applies to
+`getUpdateStatus()`. See [configuration.md](configuration.md#access-control). The former `Update.jsp` browser
 page has been removed: it ran the same import inline on an unauthenticated GET, with
 no CSRF protection and no in-progress guard.
 

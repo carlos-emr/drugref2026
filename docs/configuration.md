@@ -76,8 +76,10 @@ every POST, so it holds even where a context descriptor is missing or wrong:
    read-only lookups CARLOS uses, and the administrative `updateDB` (rebuilds the
    whole database) and `getUpdateStatus` (its progress, whose failure text can name
    database hosts and paths). The administrative two additionally need the caller to
-   be loopback or in `drugref.adminAllowedRemoteAddresses`, or they fault with code 403.
-   The shared secret does not grant them.
+   be loopback, or at an address in both `drugref.adminAllowedRemoteAddresses` and
+   `drugref.allowedRemoteAddresses`; any other admitted caller gets fault code 403.
+   The shared secret does not grant them and does not stand in for
+   `drugref.allowedRemoteAddresses` here.
 
 GET is not gated: it reaches no handler method and answers 405, which deployment
 health checks use.
@@ -90,7 +92,8 @@ Host names are not accepted. The servlet logs and skips an entry that does not p
 so a typo narrows access instead of widening it; Tomcat's valve (below) is stricter
 and refuses every caller if any entry in its list is invalid. An address in
 `drugref.adminAllowedRemoteAddresses` must also be admitted by
-`drugref.allowedRemoteAddresses`.
+`drugref.allowedRemoteAddresses`: an administrator-listed address that is not, is not an
+administrator, even when its requests carry the shared secret.
 
 Each is read once, when the servlet starts, from the JVM system property of that name,
 or else from `drugref2.properties`. The effective lists are logged at startup
@@ -116,7 +119,9 @@ cannot be pinned down in advance. Things to know before setting it:
 - **CARLOS does not send it.** CARLOS's XML-RPC client sends no custom headers, so
   CARLOS itself still needs loopback or `drugref.allowedRemoteAddresses`.
 - **Read-only methods only.** The secret never grants `updateDB` or
-  `getUpdateStatus`; those still need loopback or `drugref.adminAllowedRemoteAddresses`.
+  `getUpdateStatus`. Those still need loopback, or an address in both
+  `drugref.adminAllowedRemoteAddresses` and `drugref.allowedRemoteAddresses`; a caller
+  the secret alone admitted gets fault code 403 from them wherever its address is listed.
 - **At least 32 characters** after trimming, for example `openssl rand -hex 32`. A
   shorter value is logged as an error and ignored, so the gate stays address-only.
 - **`drugref2.properties` only.** A `-D` system property would be visible to every

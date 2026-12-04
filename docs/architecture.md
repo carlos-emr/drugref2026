@@ -20,7 +20,8 @@ Every client interaction follows this path:
    a. XmlRpcUtils.parseRequest() deserializes XML into method name + parameters
    b. Faults unless the method is on DrugrefRemoteMethods' lists; the
       administrative ones (updateDB, getUpdateStatus) also need a caller on
-      loopback or in drugref.adminAllowedRemoteAddresses
+      loopback or at an address in both drugref.adminAllowedRemoteAddresses
+      and drugref.allowedRemoteAddresses (fault code 403 otherwise)
    c. invokeMethod() uses Java reflection to find and call the matching
       method on the Drugref handler instance
    d. Type coercion converts XML-RPC types to Java types:
@@ -158,7 +159,7 @@ It performs pairwise comparisons across all drugs in a list and returns interact
 
 - **Caller gate**: `DrugrefService` admits loopback, `drugref.allowedRemoteAddresses`, and requests whose `X-DrugRef-Secret` header matches the optional `drugref.sharedSecret` (compared in constant time over SHA-256 digests); HTTP 403 otherwise; see [configuration.md](configuration.md#access-control)
 - **Request size cap**: bodies over 256 KiB are refused with HTTP 413 without being buffered
-- **Method allowlist**: only `DrugrefRemoteMethods` are remotely callable; `updateDB` and `getUpdateStatus` additionally need loopback or `drugref.adminAllowedRemoteAddresses` (the shared secret does not grant them)
+- **Method allowlist**: only `DrugrefRemoteMethods` are remotely callable; `updateDB` and `getUpdateStatus` additionally need loopback or an address in both `drugref.adminAllowedRemoteAddresses` and `drugref.allowedRemoteAddresses` (the shared secret neither grants them nor stands in for the second list)
 - **XXE Prevention**: `DocumentBuilderFactory` disables DOCTYPE declarations and external entities in `XmlRpcUtils`
 - **Parameterized Queries**: JPA named parameters prevent SQL injection
 - **Connection Pooling**: HikariCP manages database connections with timeouts

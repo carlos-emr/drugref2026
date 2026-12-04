@@ -66,7 +66,8 @@ public final class DrugrefRemoteMethods {
 
     /**
      * Administrative methods, callable only from loopback or from an address in
-     * {@code drugref.adminAllowedRemoteAddresses}, even when the address gate admits more.
+     * {@code drugref.adminAllowedRemoteAddresses} that {@code drugref.allowedRemoteAddresses}
+     * also admits, even when the address gate or the shared secret admits more.
      *
      * <p>{@code updateDB} drops and rebuilds the whole drug database from Health Canada's
      * extract; drug lookups are degraded for the 15 to 60 minutes it runs. It stays remotely
