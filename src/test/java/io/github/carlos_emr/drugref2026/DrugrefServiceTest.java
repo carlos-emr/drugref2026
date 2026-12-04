@@ -63,7 +63,8 @@ class DrugrefServiceTest {
     private static final String REMOTE_PEER = "203.0.113.7";
     private static final String SECRET = "drugref.sharedSecret";
     private static final String SECRET_HEADER = "X-DrugRef-Secret";
-    private static final String GOOD_SECRET = "3f9c2b7e1d4a8f60c5b2e9d7a1f4c8b3e6d0a9f2";
+    /** A fresh value each run, so no secret-shaped literal sits in the source. */
+    private static final String GOOD_SECRET = "FAKE-" + java.util.UUID.randomUUID();
 
     /** Stands in for the Drugref handler; public so reflection can call it. */
     public static class Handler {
