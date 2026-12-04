@@ -41,6 +41,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import io.github.carlos_emr.drugref2026.util.LogCapture;
 import io.github.carlos_emr.drugref2026.util.SimpleXmlRpcServer;
 import io.github.carlos_emr.drugref2026.util.XmlRpcFaultException;
 import io.github.carlos_emr.drugref2026.util.XmlRpcUtils;
@@ -234,6 +235,37 @@ class DrugrefServiceTest {
                             fault -> assertThat(fault.code).isEqualTo(SimpleXmlRpcServer.FAULT_NOT_PERMITTED));
         }
         assertThat(handler.rebuilds).hasValue(0);
+    }
+
+    @Test
+    @DisplayName("should name the refused caller when it logs an administrative call it would not run")
+    void shouldLogCallerAddress_whenRefusingAdministrativeCall() throws Exception {
+        start(Map.of(ALLOWED, "203.0.113.0/24"));
+
+        try (LogCapture log = LogCapture.of(SimpleXmlRpcServer.class)) {
+            post(methodCall("updateDB"), REMOTE_PEER);
+
+            assertThat(log.messages())
+                    .anySatisfy(line -> assertThat(line).startsWith("WARN").contains("'updateDB'").contains(REMOTE_PEER));
+        }
+        assertThat(handler.rebuilds).hasValue(0);
+    }
+
+    @Test
+    @DisplayName("should not let a forwarded address write free text into the refusal log")
+    void shouldNeutraliseForgedAddress_whenLoggingRefusal() throws Exception {
+        // Behind a trusted proxy, RemoteIpValve hands getRemoteAddr() whatever X-Forwarded-For
+        // carried, unvalidated: here a value dressed up to read as a second log statement.
+        start(Map.of());
+        String forged = "203.0.113.9 INFO DrugRef: admitted";
+
+        try (LogCapture log = LogCapture.of(DrugrefService.class)) {
+            assertThat(post(methodCall("identify"), forged).statusCode()).isEqualTo(403);
+
+            assertThat(log.messages())
+                    .anySatisfy(line -> assertThat(line).startsWith("WARN").contains("203.0.113.9?INFO?DrugRef:?admitted"))
+                    .noneSatisfy(line -> assertThat(line).contains(forged));
+        }
     }
 
     @Test

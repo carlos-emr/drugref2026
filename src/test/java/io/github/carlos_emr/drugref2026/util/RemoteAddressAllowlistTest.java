@@ -107,6 +107,30 @@ class RemoteAddressAllowlistTest {
         assertThat(RemoteAddressAllowlist.loopbackAnd("0.0.0.0/0").allows(peer)).isFalse();
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"203.0.113.7", "0:0:0:0:0:0:0:1", "fe80:0:0:0:0:0:0:1%eth0", "[fd00::5]"})
+    @DisplayName("should log an address literal exactly as the container reports it")
+    void shouldKeepAddress_whenLoggingLiteral(String peer) {
+        assertThat(RemoteAddressAllowlist.forLog(peer)).isEqualTo(peer);
+    }
+
+    @Test
+    @DisplayName("should neutralise every character an address cannot contain before it reaches a log line")
+    void shouldReplaceUnsafeCharacters_whenLoggingForwardedText() {
+        // A RemoteIpValve passes X-Forwarded-For text through unvalidated.
+        assertThat(RemoteAddressAllowlist.forLog("10.0.0.1\r\nWARN forged entry\t\u0000\u00e9"))
+                .isEqualTo("10.0.0.1??WARN?forged?entry???");
+        assertThat(RemoteAddressAllowlist.forLog(null)).isEqualTo("(none)");
+    }
+
+    @Test
+    @DisplayName("should cut an over-long forwarded value instead of logging all of it")
+    void shouldTruncate_whenLoggingOverLongValue() {
+        String logged = RemoteAddressAllowlist.forLog("1".repeat(10_000));
+
+        assertThat(logged).hasSize(64 + 3).endsWith("...");
+    }
+
     @Test
     @DisplayName("should describe the effective list for the startup log")
     void shouldDescribeEffectiveList_forStartupLog() {

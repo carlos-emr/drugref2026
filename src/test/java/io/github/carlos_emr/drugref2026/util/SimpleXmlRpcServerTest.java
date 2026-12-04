@@ -56,6 +56,9 @@ class SimpleXmlRpcServerTest {
         }
     }
 
+    /** The caller address execute() is given; it only ever reaches log lines. */
+    private static final String CALLER = "192.0.2.10";
+
     private final Handler handler = new Handler();
     private final SimpleXmlRpcServer server =
             new SimpleXmlRpcServer(handler, Set.of("identify"), Set.of("updateDB"));
@@ -68,7 +71,7 @@ class SimpleXmlRpcServerTest {
         }
         request.append("</params></methodCall>");
         ByteArrayOutputStream out = new ByteArrayOutputStream();
-        server.execute(request.toString().getBytes(StandardCharsets.UTF_8), out, mayAdminister);
+        server.execute(request.toString().getBytes(StandardCharsets.UTF_8), out, mayAdminister, CALLER);
         return XmlRpcUtils.parseResponse(out.toString(StandardCharsets.UTF_8));
     }
 
@@ -93,12 +96,17 @@ class SimpleXmlRpcServerTest {
     }
 
     @Test
-    @DisplayName("should refuse an administrative method to a caller not cleared to administer")
+    @DisplayName("should refuse an administrative method to a caller not cleared to administer, naming it in the log")
     void shouldRefuseAdministrativeMethod_whenCallerMayNotAdminister() {
-        assertThatThrownBy(() -> call("updateDB", false))
-                .isInstanceOfSatisfying(XmlRpcFaultException.class,
-                        fault -> assertThat(fault.code).isEqualTo(SimpleXmlRpcServer.FAULT_NOT_PERMITTED))
-                .hasMessageContaining("updateDB");
+        try (LogCapture log = LogCapture.of(SimpleXmlRpcServer.class)) {
+            assertThatThrownBy(() -> call("updateDB", false))
+                    .isInstanceOfSatisfying(XmlRpcFaultException.class,
+                            fault -> assertThat(fault.code).isEqualTo(SimpleXmlRpcServer.FAULT_NOT_PERMITTED))
+                    .hasMessageContaining("updateDB");
+
+            assertThat(log.messages()).anySatisfy(line -> assertThat(line)
+                    .startsWith("WARN").contains("'updateDB'").contains("from " + CALLER));
+        }
         assertThat(handler.rebuilds).hasValue(0);
     }
 

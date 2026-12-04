@@ -176,7 +176,8 @@ public class DrugrefService extends HttpServlet {
         // drugref.adminAllowedRemoteAddresses puts its address on.
         boolean admittedByAddress = callers.allows(peer);
         if (!admittedByAddress && !presentsSharedSecret(request)) {
-            logger.warn("DrugRef: refused an XML-RPC request from " + peer + ": not loopback, not in "
+            logger.warn("DrugRef: refused an XML-RPC request from " + RemoteAddressAllowlist.forLog(peer)
+                    + ": not loopback, not in "
                     + ALLOWED_REMOTE_ADDRESSES + " and no valid " + SHARED_SECRET_HEADER);
             response.sendError(HttpServletResponse.SC_FORBIDDEN);
             return;
@@ -196,7 +197,8 @@ public class DrugrefService extends HttpServlet {
         }
 
         response.setContentType("text/xml");
-        xmlrpc.execute(body, response.getOutputStream(), admittedByAddress && administrators.allows(peer));
+        xmlrpc.execute(body, response.getOutputStream(), admittedByAddress && administrators.allows(peer),
+                RemoteAddressAllowlist.forLog(peer));
     }
 
     /**
@@ -234,7 +236,8 @@ public class DrugrefService extends HttpServlet {
     }
 
     private static void refuseOversized(HttpServletResponse response, String peer) throws IOException {
-        logger.warn("DrugRef: refused an XML-RPC request from " + peer + ": body larger than "
+        logger.warn("DrugRef: refused an XML-RPC request from " + RemoteAddressAllowlist.forLog(peer)
+                + ": body larger than "
                 + MAX_REQUEST_BYTES + " bytes");
         response.sendError(HttpServletResponse.SC_REQUEST_ENTITY_TOO_LARGE);
     }

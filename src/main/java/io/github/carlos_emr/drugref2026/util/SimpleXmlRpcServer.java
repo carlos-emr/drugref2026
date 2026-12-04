@@ -82,8 +82,10 @@ public class SimpleXmlRpcServer {
      * @param request       the complete request body, already read and size-checked
      * @param out           the response output stream
      * @param mayAdminister whether the caller may invoke the administrative methods
+     * @param caller        the caller's address for log lines, already made safe to log
+     *                      ({@link RemoteAddressAllowlist#forLog}); logged as given
      */
-    public void execute(byte[] request, OutputStream out, boolean mayAdminister) {
+    public void execute(byte[] request, OutputStream out, boolean mayAdminister, String caller) {
         String responseXml;
         try {
             String requestXml = new String(request, StandardCharsets.UTF_8);
@@ -96,10 +98,13 @@ public class SimpleXmlRpcServer {
 
             if (administrativeMethods.contains(methodName)) {
                 if (!mayAdminister) {
-                    logger.warn("DrugRef: refused administrative XML-RPC call '" + methodName
-                            + "' from a caller outside drugref.adminAllowedRemoteAddresses");
+                    // methodName is one of the listed administrative names here, never request text.
+                    logger.warn("DrugRef: refused administrative XML-RPC call '" + methodName + "' from "
+                            + caller + ": not loopback, or not in both drugref.adminAllowedRemoteAddresses"
+                            + " and drugref.allowedRemoteAddresses");
                     throw new XmlRpcFaultException(FAULT_NOT_PERMITTED, "'" + methodName
-                            + "' may only be called from loopback or drugref.adminAllowedRemoteAddresses");
+                            + "' may only be called from loopback or from an address in both"
+                            + " drugref.adminAllowedRemoteAddresses and drugref.allowedRemoteAddresses");
                 }
             } else if (!readOnlyMethods.contains(methodName)) {
                 throw new XmlRpcFaultException(0, "No method '" + methodName + "' with "

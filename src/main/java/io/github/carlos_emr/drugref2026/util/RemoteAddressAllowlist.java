@@ -50,6 +50,9 @@ public final class RemoteAddressAllowlist {
     private static final Pattern DOTTED_QUAD =
             Pattern.compile("(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})");
 
+    /** Longest client address {@link #forLog} reproduces; a textual IPv6 literal with a zone fits. */
+    private static final int MAX_LOGGED_ADDRESS = 64;
+
     private final List<Range> ranges;
 
     private RemoteAddressAllowlist(List<Range> ranges) {
@@ -104,6 +107,37 @@ public final class RemoteAddressAllowlist {
             }
         }
         return false;
+    }
+
+    /**
+     * The client address as it may appear in a log line.
+     *
+     * <p>{@code getRemoteAddr()} is normally an address literal, but behind a RemoteIpValve it is
+     * whatever the trusted proxy forwarded in {@code X-Forwarded-For}, and Tomcat does not check
+     * that it is an address: spaces and words pass through, enough to make one log line read as
+     * two. So every character an address literal cannot contain (anything but ASCII letters and
+     * digits, {@code . : % [ ] - _}) becomes {@code ?}, and the text is cut to
+     * {@value #MAX_LOGGED_ADDRESS} characters.</p>
+     *
+     * @param remoteAddress the client address as the container reports it; may be {@code null}
+     * @return the address unchanged if it is a plain literal, otherwise its neutralised form
+     */
+    public static String forLog(String remoteAddress) {
+        if (remoteAddress == null) {
+            return "(none)";
+        }
+        int length = Math.min(remoteAddress.length(), MAX_LOGGED_ADDRESS);
+        StringBuilder loggable = new StringBuilder(length + 3);
+        for (int i = 0; i < length; i++) {
+            char c = remoteAddress.charAt(i);
+            boolean literalChar = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+                    || ".:%[]-_".indexOf(c) >= 0;
+            loggable.append(literalChar ? c : '?');
+        }
+        if (remoteAddress.length() > MAX_LOGGED_ADDRESS) {
+            loggable.append("...");
+        }
+        return loggable.toString();
     }
 
     /** The effective list, as operators should see it in the startup log. */
