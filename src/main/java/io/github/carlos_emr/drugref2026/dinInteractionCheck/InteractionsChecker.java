@@ -26,10 +26,15 @@ import java.net.URL;
 import java.text.ParseException;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
 import java.util.Date;
 import java.util.HashMap;
+import java.util.IdentityHashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import org.apache.commons.io.IOUtils;
 import org.apache.logging.log4j.Logger;
@@ -85,8 +90,20 @@ public class InteractionsChecker {
 
 	private static final Logger logger = MiscUtils.getLogger();
 
-	/** DAO for querying "like" DINs when an exact DIN match is not found in the in-memory map. */
-	TablesDao queryDao = (TablesDao) SpringUtils.getBean("tablesDao");
+	/**
+	 * DAO for the "like DIN" fallback, fetched on first use: only an inexact DIN needs it, and
+	 * fetching it here starts the application's Spring context.
+	 */
+	private volatile TablesDao queryDao;
+
+	private TablesDao queryDao(){
+		TablesDao dao = queryDao;
+		if(dao == null){
+			dao = (TablesDao) SpringUtils.getBean("tablesDao");
+			queryDao = dao;
+		}
+		return dao;
+	}
 
 
 	/** Running count of records processed during data loading. */
@@ -198,8 +215,7 @@ public class InteractionsChecker {
 			return dinRecord.getKdc1();
 		}
 		logger.debug(din+":din exact match not found");
-		 System.out.println(queryDao);
-		 List<String> likeDins = queryDao.findLikeDins( din);
+		 List<String> likeDins = queryDao().findLikeDins( din);
 		 if(likeDins != null){
 			 for(String likeDin:likeDins){
 				  dinRecord = dinmap.get(likeDin);
@@ -274,10 +290,13 @@ public class InteractionsChecker {
 	 *         may be empty if no interactions are found
 	 */
 	public List<InteractionRecord> checkForFoodAndEthanol(String din){
-		List<InteractionRecord> interactions = new ArrayList<InteractionRecord>();
 		List<String> classesForDrug = findClassByDin(din);
-		List<String> classesForFood = findClassByKDC(cFOOD);
-		List<String> classesForEthanol = findClassByKDC(cETHANOL);
+		return foodAndEthanolInteractions(classesForDrug, findClassByKDC(cFOOD), findClassByKDC(cETHANOL));
+	}
+
+	private List<InteractionRecord> foodAndEthanolInteractions(List<String> classesForDrug,
+			List<String> classesForFood, List<String> classesForEthanol){
+		List<InteractionRecord> interactions = new ArrayList<InteractionRecord>();
 		if(classesForDrug != null){
 			for(String classOne:classesForDrug){
 				for(String classTwo: classesForFood){
@@ -308,7 +327,63 @@ public class InteractionsChecker {
 		}
 		return interactions;
 	}
-	
+
+	/**
+	 * Checks a medication list: every ordered pair of its distinct DINs, as {@link #check} does,
+	 * then each distinct DIN against food and ethanol, as {@link #checkForFoodAndEthanol} does.
+	 *
+	 * <p>Pairwise checking is the service; repeating it is not. Each distinct DIN is resolved
+	 * once, so a DIN listed many times, or one the data does not know (whose "like DIN" fallback
+	 * is a database query), costs one lookup rather than one per pair. A record that several
+	 * pairs find (two products of one substance, or a pair in both orders) is returned once,
+	 * where it was first found, so the answer is bounded by the records the data holds, not by
+	 * the square of the list.</p>
+	 *
+	 * @param dins the DINs to check, in the caller's order; repeats are checked once
+	 * @return the distinct records found, drug-drug pairs first, in first-found order
+	 */
+	public List<InteractionRecord> checkAll(Collection<String> dins){
+		Map<String,List<String>> classesByDin = new LinkedHashMap<String,List<String>>();
+		for(String din : dins){
+			if(!classesByDin.containsKey(din)){
+				classesByDin.put(din, findClassByDin(din));
+			}
+		}
+		List<List<String>> resolved = new ArrayList<List<String>>();
+		for(List<String> classes : classesByDin.values()){
+			if(classes != null){
+				resolved.add(classes);
+			}
+		}
+
+		// Identity, not equals: the same record object is the same answer entry, and the set is
+		// bounded by interactionMap whatever InteractionRecord ever defines as equal.
+		Set<InteractionRecord> seen = Collections.newSetFromMap(new IdentityHashMap<InteractionRecord,Boolean>());
+		List<InteractionRecord> found = new ArrayList<InteractionRecord>();
+		for(List<String> classesOne : resolved){
+			for(List<String> classesTwo : resolved){
+				addUnseen(classPairInteractions(classesOne, classesTwo), seen, found);
+			}
+		}
+		if(!resolved.isEmpty()){
+			List<String> classesForFood = findClassByKDC(cFOOD);
+			List<String> classesForEthanol = findClassByKDC(cETHANOL);
+			for(List<String> classes : resolved){
+				addUnseen(foodAndEthanolInteractions(classes, classesForFood, classesForEthanol), seen, found);
+			}
+		}
+		logger.debug(classesByDin.size()+" distinct DINs, "+resolved.size()+" resolved, "+found.size()+" interactions");
+		return found;
+	}
+
+	private static void addUnseen(List<InteractionRecord> interactions, Set<InteractionRecord> seen, List<InteractionRecord> found){
+		for(InteractionRecord interaction : interactions){
+			if(seen.add(interaction)){
+				found.add(interaction);
+			}
+		}
+	}
+
 	/**
 	 * Checks for drug-drug interactions between two drugs identified by their DINs.
 	 *
@@ -326,15 +401,17 @@ public class InteractionsChecker {
 	 *         or {@code null} if either DIN cannot be resolved to class codes
 	 */
 	public List<InteractionRecord> check(String din1, String din2){
-		List<InteractionRecord> interactions = new ArrayList<InteractionRecord>();
-
 		List<String> classesForDrugOne = findClassByDin(din1);
 		List<String> classesForDrugTwo = findClassByDin(din2);
 
 		if(classesForDrugOne == null || classesForDrugTwo == null){
 			return null;
 		}
+		return classPairInteractions(classesForDrugOne, classesForDrugTwo);
+	}
 
+	private List<InteractionRecord> classPairInteractions(List<String> classesForDrugOne, List<String> classesForDrugTwo){
+		List<InteractionRecord> interactions = new ArrayList<InteractionRecord>();
 		for(String classOne:classesForDrugOne){
 			for (String classTwo: classesForDrugTwo){
 				// Check classOne:classTwo ordering in the interaction map (first 5 chars = substance code)

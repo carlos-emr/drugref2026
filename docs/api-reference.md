@@ -201,9 +201,10 @@ Get the drug classes associated with the given allergy identifiers.
 Check for drug-drug interactions among a list of DINs (the patient's current medications).
 
 **Process:**
-1. Pairwise interaction check between all DINs (O(n^2))
-2. Food and ethanol interaction check for each individual DIN
-3. Results converted to Hashtable format for XML-RPC transport
+1. Repeated DINs are checked once. A list naming more than 500 distinct DINs (`Drugref.MAX_INTERACTION_DINS`) is not checked: the answer is a single entry named `Interactions Not Checked`, with significance `3`, whose body gives the count and the limit
+2. Pairwise interaction check between the distinct DINs (O(n^2) in their number); each DIN is resolved once, so an unknown DIN costs one "like DIN" query, not one per pair
+3. Food and ethanol interaction check for each distinct DIN
+4. Results converted to Hashtable format for XML-RPC transport, each interaction record once, in the order first found
 
 **Returns:** `Vector<Hashtable>` where each entry contains:
 
