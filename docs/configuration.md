@@ -29,6 +29,8 @@ In the DevContainer, the Dockerfile copies a properties file to `/root/drugref2.
 | `scheduled_timer` | Medi-Span status poll interval (ms) | `300000` (5 minutes) |
 | `licence_key` | Medi-Span license key | (none) |
 | `DPD_BASE_URL` | Health Canada DPD download URL; the three archive names are appended to it. Point it at a local mirror to run an update offline. | `https://www.canada.ca/content/dam/hc-sc/documents/services/drug-product-database` |
+| `drugref.allowedRemoteAddresses` | Extra client addresses (IP literals or CIDR ranges) allowed to call DrugRef, in addition to loopback. A JVM system property of the same name takes precedence. See [Access control](#access-control). | *(empty: loopback only)* |
+| `drugref.adminAllowedRemoteAddresses` | Extra client addresses allowed to call `updateDB` and `getUpdateStatus`, in addition to loopback. A JVM system property of the same name takes precedence. | *(empty: loopback only)* |
 
 > **The bundled `db_user` / `db_password` defaults are non-functional placeholders —
 > supplying real credentials in the external overlay is REQUIRED.** They name an
@@ -54,6 +56,63 @@ The application supports two database backends, selected by the JDBC URL:
 | PostgreSQL | `org.postgresql.Driver` | `jdbc:postgresql://host:port/dbname` |
 
 `DrugrefProperties` provides `isMysql()` and `isPostgres()` convenience methods for conditional logic.
+
+---
+
+## Access control
+
+DrugRef speaks unauthenticated XML-RPC, so the caller's network address is its only
+access control. `DrugrefService` enforces it itself on every POST, so it holds even
+where a context descriptor is missing or wrong:
+
+1. **Address gate.** The caller (`request.getRemoteAddr()`, i.e. after any
+   `RemoteIpValve`) must be a loopback address or inside `drugref.allowedRemoteAddresses`.
+   Anyone else gets HTTP 403 and nothing is read or dispatched.
+2. **Size cap.** A body over 256 KiB gets HTTP 413: refused on its declared
+   `Content-Length`, or, for a chunked body, after reading one byte past the cap.
+3. **Method list.** Only the methods in `DrugrefRemoteMethods` are callable: the
+   read-only lookups CARLOS uses, and the administrative `updateDB` (rebuilds the
+   whole database) and `getUpdateStatus` (its progress, whose failure text can name
+   database hosts and paths). The administrative two additionally need the caller to
+   be loopback or in `drugref.adminAllowedRemoteAddresses`, or they fault with code 403.
+
+GET is not gated: it reaches no handler method and answers 405, which deployment
+health checks use.
+
+### Settings
+
+Both settings take IP addresses and CIDR ranges, IPv4 and IPv6, separated by commas
+(`10.0.0.0/8,fd00::/8,192.0.2.7`). Loopback is always allowed and need not be listed.
+Host names are not accepted. The servlet logs and skips an entry that does not parse,
+so a typo narrows access instead of widening it; Tomcat's valve (below) is stricter
+and refuses every caller if any entry in its list is invalid. An address in
+`drugref.adminAllowedRemoteAddresses` must also be admitted by
+`drugref.allowedRemoteAddresses`.
+
+Each is read once, when the servlet starts, from the JVM system property of that name,
+or else from `drugref2.properties`. The effective lists are logged at startup
+(`DrugRef: XML-RPC callers allowed from: ...`). Prefer the system property
+(`CATALINA_OPTS=-Ddrugref.allowedRemoteAddresses=...`): it also feeds the
+`RemoteCIDRValve` in the WAR's `META-INF/context.xml`, so one setting opens both gates.
+
+| Deployment | How CARLOS reaches DrugRef | Setting needed |
+|------------|----------------------------|----------------|
+| CARLOS Debian package | same Tomcat, `http://127.0.0.1:18080/...` | none |
+| carlos-podman | same pod network namespace, `http://127.0.0.1:8180/...` | none |
+| Separate container or host (e.g. the CARLOS devcontainer, `http://drugref:8080/...` over a bridge network) | the caller's container or host address | `drugref.allowedRemoteAddresses` covering CARLOS, and `drugref.adminAllowedRemoteAddresses` too if CARLOS's Update DrugRef Database page should work |
+
+For the CARLOS devcontainer that means, for example,
+`DRUGREF_CATALINA_OPTS="-Ddrugref.allowedRemoteAddresses=172.16.0.0/12,10.0.0.0/8,192.168.0.0/16 -Ddrugref.adminAllowedRemoteAddresses=172.16.0.0/12,10.0.0.0/8,192.168.0.0/16"`.
+
+### Context descriptor
+
+`src/main/webapp/META-INF/context.xml` adds an outer `RemoteCIDRValve` with
+`allow="127.0.0.0/8,::1/128,${drugref.allowedRemoteAddresses:-}"`. Tomcat's
+placeholder default separator is `:-`; the earlier `${name:default}` form was never
+resolved, which left the valve unable to parse its list and refusing every caller.
+An external descriptor (`$CATALINA_BASE/conf/Catalina/localhost/drugref2.xml`, which
+the CARLOS Debian package, carlos-podman and the CARLOS devcontainer all install)
+replaces this file; the servlet's own gate applies either way.
 
 ---
 

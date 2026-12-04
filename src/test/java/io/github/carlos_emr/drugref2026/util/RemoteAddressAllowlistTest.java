@@ -1,0 +1,117 @@
+/*
+ * Copyright (c) 2026 CARLOS EMR Project Contributors. All Rights Reserved.
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU Affero General Public License as
+ * published by the Free Software Foundation, either version 3 of the
+ * License, or (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+ * GNU Affero General Public License for more details.
+ *
+ * You should have received a copy of the GNU Affero General Public License
+ * along with this program. If not, see <https://www.gnu.org/licenses/>.
+ */
+package io.github.carlos_emr.drugref2026.util;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.NullAndEmptySource;
+import org.junit.jupiter.params.provider.ValueSource;
+
+/**
+ * The address rule DrugrefService applies to every XML-RPC caller: loopback always, plus the
+ * CIDR ranges an operator lists. Addresses arrive as the container reports them
+ * ({@code request.getRemoteAddr()}), so IPv6 comes in Tomcat's long form.
+ */
+@DisplayName("RemoteAddressAllowlist")
+class RemoteAddressAllowlistTest {
+
+    @ParameterizedTest
+    @ValueSource(strings = {"127.0.0.1", "127.8.9.10", "0:0:0:0:0:0:0:1", "::1", "::ffff:127.0.0.1"})
+    @DisplayName("should admit every loopback form when nothing is configured")
+    void shouldAllowLoopback_whenNothingConfigured(String peer) {
+        assertThat(RemoteAddressAllowlist.loopbackAnd(null).allows(peer)).isTrue();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"10.0.0.1", "172.17.0.3", "192.168.1.20", "203.0.113.7",
+            "fe80:0:0:0:0:0:0:1", "fd00:0:0:0:0:0:0:5", "0.0.0.0"})
+    @DisplayName("should refuse every other address when nothing is configured")
+    void shouldRefuseOtherAddresses_whenNothingConfigured(String peer) {
+        assertThat(RemoteAddressAllowlist.loopbackAnd("").allows(peer)).isFalse();
+    }
+
+    @Test
+    @DisplayName("should admit addresses inside a configured IPv4 range and nothing outside it")
+    void shouldAllowAddressesInRange_withIpv4Cidr() {
+        RemoteAddressAllowlist allowlist = RemoteAddressAllowlist.loopbackAnd("172.16.0.0/12");
+
+        assertThat(allowlist.allows("172.16.0.1")).isTrue();
+        assertThat(allowlist.allows("172.31.255.254")).isTrue();
+        assertThat(allowlist.allows("172.32.0.1")).isFalse();
+        assertThat(allowlist.allows("172.15.255.255")).isFalse();
+        assertThat(allowlist.allows("127.0.0.1")).isTrue();
+    }
+
+    @Test
+    @DisplayName("should admit addresses inside a configured IPv6 range")
+    void shouldAllowAddressesInRange_withIpv6Cidr() {
+        RemoteAddressAllowlist allowlist = RemoteAddressAllowlist.loopbackAnd("fd00::/8");
+
+        assertThat(allowlist.allows("fd12:3456:0:0:0:0:0:9")).isTrue();
+        assertThat(allowlist.allows("fe80:0:0:0:0:0:0:1")).isFalse();
+    }
+
+    @Test
+    @DisplayName("should admit IPv4 peers that the container reports as IPv4-mapped IPv6")
+    void shouldMatchIpv4Range_forMappedIpv6Peer() {
+        assertThat(RemoteAddressAllowlist.loopbackAnd("10.0.0.0/8").allows("::ffff:10.1.2.3")).isTrue();
+    }
+
+    @Test
+    @DisplayName("should match a bare address exactly and accept commas and spaces between entries")
+    void shouldMatchExactAddress_whenEntryHasNoPrefix() {
+        RemoteAddressAllowlist allowlist = RemoteAddressAllowlist.loopbackAnd(" 10.0.0.7 , 10.0.0.9  192.0.2.1");
+
+        assertThat(allowlist.allows("10.0.0.7")).isTrue();
+        assertThat(allowlist.allows("10.0.0.9")).isTrue();
+        assertThat(allowlist.allows("192.0.2.1")).isTrue();
+        assertThat(allowlist.allows("10.0.0.8")).isFalse();
+    }
+
+    @Test
+    @DisplayName("should skip an invalid entry without widening access, and keep the valid ones")
+    void shouldIgnoreInvalidEntries_withoutWideningAccess() {
+        RemoteAddressAllowlist allowlist = RemoteAddressAllowlist.loopbackAnd(
+                "10.0.0.0/33,carlos,999.1.1.1/8,192.168.7.0/24,10.0.0.0/x,/8");
+
+        assertThat(allowlist.allows("192.168.7.40")).isTrue();
+        assertThat(allowlist.allows("10.0.0.1")).isFalse();
+        assertThat(allowlist.allows("999.1.1.1")).isFalse();
+        assertThat(allowlist.allows("127.0.0.1")).isTrue();
+    }
+
+    @ParameterizedTest
+    @NullAndEmptySource
+    @ValueSource(strings = {"localhost", "carlos", "999.1.1.1", "1234", "abc", "10.0.0", "not an address"})
+    @DisplayName("should refuse a peer that is not an address literal, without resolving it")
+    void shouldRefusePeer_whenNotAnAddressLiteral(String peer) {
+        // "localhost" resolves to loopback: admitting it would mean a DNS lookup on every request
+        // and trusting whatever the resolver says. The container only ever reports literals.
+        assertThat(RemoteAddressAllowlist.loopbackAnd("0.0.0.0/0").allows(peer)).isFalse();
+    }
+
+    @Test
+    @DisplayName("should describe the effective list for the startup log")
+    void shouldDescribeEffectiveList_forStartupLog() {
+        assertThat(RemoteAddressAllowlist.loopbackAnd(null).toString()).isEqualTo("loopback");
+        assertThat(RemoteAddressAllowlist.loopbackAnd("10.0.0.0/8, bogus, fd00::/8").toString())
+                .isEqualTo("loopback, 10.0.0.0/8, fd00::/8");
+    }
+}

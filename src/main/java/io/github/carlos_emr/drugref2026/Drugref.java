@@ -48,8 +48,10 @@ import io.github.carlos_emr.drugref2026.dinInteractionCheck.InteractionsCheckerF
 /**
  * Main XML-RPC handler class for the drugref2026 application.
  *
- * <p>All public methods in this class are remotely callable via XML-RPC through
- * {@link DrugrefService}. This class serves as the primary API for:
+ * <p>Public methods in this class are remotely callable via XML-RPC through
+ * {@link DrugrefService} only when listed in {@link DrugrefRemoteMethods}; a new
+ * public method stays local until it is added there. This class serves as the
+ * primary API for:
  * <ul>
  *   <li>Drug search and lookup against the Canadian Drug Product Database (DPD)</li>
  *   <li>Drug interaction checking via Medi-Span integration</li>

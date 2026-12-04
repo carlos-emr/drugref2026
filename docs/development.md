@@ -154,6 +154,11 @@ Current test coverage includes:
   - Fault response parsing
   - Array and struct deserialization
   - HTTP error handling
+- `DrugrefServiceTest` -- the endpoint in an embedded Tomcat: address gate (403),
+  administrative methods, the 256 KiB body cap (413) and GET still answering 405
+- `SimpleXmlRpcServerTest`, `DrugrefRemoteMethodsTest` -- which methods are callable
+- `RemoteAddressAllowlistTest` -- loopback and CIDR matching, no DNS lookups
+- `ContextDescriptorTest` -- `META-INF/context.xml` parsed by Tomcat's own digester
 
 ### Manual Testing
 

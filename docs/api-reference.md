@@ -7,7 +7,24 @@
 - **Endpoint**: `/drugref2/DrugrefService`
 - **Specification**: XML-RPC 1.0
 
-All public methods on the `Drugref` class are callable via XML-RPC. Parameters and return values are serialized using standard XML-RPC types: `int`, `boolean`, `string`, `double`, `dateTime.iso8601`, `base64`, `array` (Java `Vector`), and `struct` (Java `Hashtable`).
+Parameters and return values are serialized using standard XML-RPC types: `int`, `boolean`, `string`, `double`, `dateTime.iso8601`, `base64`, `array` (Java `Vector`), and `struct` (Java `Hashtable`).
+
+### Who may call what
+
+XML-RPC carries no credentials, so `DrugrefService` gates every POST itself:
+
+| Check | Default | Refusal |
+|-------|---------|---------|
+| Caller address is loopback or in `drugref.allowedRemoteAddresses` | loopback only | HTTP 403, body unread |
+| Request body is at most 256 KiB (262,144 bytes) | always | HTTP 413, dispatch never runs |
+| Method is on the remote list (`DrugrefRemoteMethods`) | always | fault code `0`, `No method '...' ... is available` (the same answer as a method that does not exist) |
+| Administrative method (`updateDB`, `getUpdateStatus`): caller is loopback or in `drugref.adminAllowedRemoteAddresses` | loopback only | fault code `403` |
+
+Only the methods documented below **without** a *Not remotely callable* note are
+on the remote list: the read-only lookups CARLOS calls, plus the two administrative
+methods. A public method added to `Drugref` is not callable until it is added to
+`DrugrefRemoteMethods`. GET is not gated and answers 405. See
+[configuration.md](configuration.md#access-control) for the two address settings.
 
 ## Request/Response Format
 
@@ -110,6 +127,9 @@ Retrieve drug details with category-aware handling:
 
 ## Identifier Resolution Methods
 
+*Not remotely callable.* These are internal helpers of `get_drug_by_DIN`; no CARLOS
+code calls them, so they are not on the remote list.
+
 ### `get_drug_pkey_from_DIN(String DIN)`
 Resolve a DIN to the internal database primary key. Returns `0` if not found.
 
@@ -145,6 +165,7 @@ List all brand-name products associated with a given active ingredient.
 
 ### `get_atc_name(String atc)`
 Get the therapeutic class name for an ATC code (e.g., `"N02BE01"` returns acetaminophen/paracetamol info).
+*Not remotely callable* (no CARLOS code calls it).
 
 ### `get_atcs_by_din(String din)`
 Get all ATC codes associated with a DIN. Returns `Vector<String>`.
@@ -197,6 +218,12 @@ Check for drug-drug interactions among a list of DINs (the patient's current med
 
 ## Database Management Methods
 
+`updateDB()` and `getUpdateStatus()` are **administrative**: they answer only callers on
+loopback or in `drugref.adminAllowedRemoteAddresses`, and fault with code `403` for any
+other caller, even one `drugref.allowedRemoteAddresses` admits. CARLOS calls both over
+loopback in its Debian and podman deployments. `getLastUpdateTime()` is an ordinary
+read-only method (CARLOS calls it on every prescription page load).
+
 ### `updateDB()`
 Trigger a full database update from Health Canada's DPD data. Launches `RxUpdateDBWorker` in a background thread.
 
@@ -237,9 +264,11 @@ Returns the service version string.
 
 ### `list_available_services()`
 Returns a `Vector` of all available XML-RPC method names.
+*Not remotely callable* (no CARLOS code calls it).
 
 ### `list_capabilities()`
 Returns a `Hashtable` of the service's capabilities.
+*Not remotely callable* (no CARLOS code calls it).
 
 ### `fetch(String attribute, Vector key)`
 Generic attribute fetch that delegates to the plugin system. Used for extensible lookups.

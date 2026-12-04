@@ -16,21 +16,31 @@
   along with this program. If not, see <https://www.gnu.org/licenses/>.
 -->
 <!--
-  Access to /drugref2 is restricted by IP via a RemoteCIDRValve. The default
-  preserves the historical localhost-only behavior. Operators running drugref2
-  in a container, behind a reverse proxy, or on a different host from its
-  consumer must widen the allow list at deploy time using a system property:
+  Outer address gate for DrugRef. It admits loopback callers, plus any CIDR
+  ranges named in the JVM system property drugref.allowedRemoteAddresses
+  (comma-separated, IPv4 and/or IPv6), for example:
 
-    CATALINA_OPTS=-Ddrugref.allowedRemoteAddresses="127.0.0.1/32,::1/128,10.0.0.0/8"
+    CATALINA_OPTS=-Ddrugref.allowedRemoteAddresses=10.0.0.0/8,fd00::/8
 
-  The value is a comma-separated list of CIDR ranges (IPv4 and/or IPv6).
-  Tomcat 8.5+ resolves the ${name:default} placeholder at startup.
+  The property ADDS to loopback; it does not replace it. The DrugrefService
+  servlet reads the same property and applies the same rule itself, so the
+  service stays loopback-only even where this descriptor is not used.
 
-  Alternatively, supply a sibling external context descriptor at
-  $CATALINA_BASE/conf/Catalina/localhost/drugref2.xml — Tomcat prefers it over
-  this in-WAR descriptor and ignores this file entirely.
+  The placeholder must use Tomcat's ":-" default separator. The previous
+  "${name:default}" form was never resolved (Tomcat looked up a property named
+  after the whole expression), so the valve received the literal text, could
+  not parse it and refused every caller, loopback included, and the -D
+  override never took effect. ContextDescriptorTest parses this file with
+  Tomcat's own digester to keep it working.
+
+  An external descriptor at $CATALINA_BASE/conf/Catalina/localhost/drugref2.xml
+  (the CARLOS Debian package, carlos-podman and the CARLOS devcontainer each
+  ship one) replaces this file entirely; the servlet's own gate still applies.
+
+  No path attribute: Tomcat ignores it outside server.xml and derives the
+  context path from the WAR or descriptor file name.
 -->
-<Context path="/drugref2">
+<Context>
     <Valve className="org.apache.catalina.valves.RemoteCIDRValve"
-           allow="${drugref.allowedRemoteAddresses:127.0.0.1/32,::1/128}" />
+           allow="127.0.0.0/8,::1/128,${drugref.allowedRemoteAddresses:-}" />
 </Context>

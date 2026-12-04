@@ -61,8 +61,9 @@ All source code lives under `src/main/java/io/github/carlos_emr/drugref2026/`:
 
 ```
 drugref2026/
-  Drugref.java                   -- Main XML-RPC handler (all public API methods)
-  DrugrefService.java            -- HTTP servlet (XML-RPC endpoint)
+  Drugref.java                   -- Main XML-RPC handler (callable methods listed in DrugrefRemoteMethods)
+  DrugrefService.java            -- HTTP servlet (XML-RPC endpoint; address gate, 256 KiB body cap)
+  DrugrefRemoteMethods.java      -- Read-only and administrative methods callable over XML-RPC
 
   ca/dpd/                        -- JPA entity classes (database tables)
     TablesDao.java               -- Spring DAO for all drug queries
@@ -89,7 +90,8 @@ drugref2026/
     Holbrook.java                -- ATC-based interaction queries
 
   util/                          -- Infrastructure utilities
-    SimpleXmlRpcServer.java      -- Custom XML-RPC server implementation
+    SimpleXmlRpcServer.java      -- Custom XML-RPC server implementation (method allowlist)
+    RemoteAddressAllowlist.java  -- Loopback + CIDR caller allowlist
     SimpleXmlRpcClient.java      -- XML-RPC client for testing
     XmlRpcUtils.java             -- XML serialization/deserialization
     DrugrefProperties.java       -- Singleton configuration holder

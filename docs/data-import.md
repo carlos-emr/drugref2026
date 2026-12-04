@@ -33,7 +33,11 @@ Includes interactions from the Liverpool Paxlovid interaction tables and RxNorm 
 Call the `updateDB()` method via XML-RPC. Returns `"running"` if started, `"updating"` if already in progress. The import runs in a background thread (`RxUpdateDBWorker`).
 
 This is the only supported trigger. CARLOS uses it (`RxDrugRef.updateDB()`, reached
-from **Administration → Update DrugRef Database**). The former `Update.jsp` browser
+from **Administration → Update DrugRef Database**). It is an administrative method:
+DrugRef runs it only for a caller on loopback (how CARLOS reaches it in the Debian and
+podman deployments) or in `drugref.adminAllowedRemoteAddresses`, and answers anyone
+else with fault code 403. The same applies to `getUpdateStatus()`. See
+[configuration.md](configuration.md#access-control). The former `Update.jsp` browser
 page has been removed: it ran the same import inline on an unauthenticated GET, with
 no CSRF protection and no in-progress guard.
 
