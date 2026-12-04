@@ -120,6 +120,60 @@ class DrugrefInteractionAnswerTest {
         assertThat(entry.get("updated_at")).isEqualTo(NOW);
     }
 
+    /**
+     * In the licence's grace period (50 to 60 days past expiry) a checked answer starts with an
+     * "expired" warning. CARLOS keys each entry on id and updated_at, and that warning and the
+     * "not checked" entry would share both, so CARLOS would keep the warning and drop the entry
+     * saying the check did not run. An unchecked answer is therefore that one entry alone.
+     */
+    @Test
+    @DisplayName("should answer only that nothing was checked, in the licence grace period, when too many distinct DINs are named")
+    void shouldAnswerOnlyNotChecked_whenLimitExceededInGracePeriod() {
+        FakeInteractionsChecker expiring = new FakeInteractionsChecker(PUBLISHED, daysBeforeNow(55));
+        expiring.interaction("AAAAA001", "BBBBB001", "0001", "3");
+
+        Vector<?> answer = Drugref.interactionsByRegionalIdentifier(
+                expiring, distinctDins(Drugref.MAX_INTERACTION_DINS + 1), NOW);
+
+        assertThat(answer).hasSize(1);
+        assertThat(((Map<?, ?>) answer.get(0)).get("name")).isEqualTo("Interactions Not Checked");
+    }
+
+    @Test
+    @DisplayName("should answer only that nothing was checked, in the licence grace period, when a DIN's lookup fails")
+    void shouldAnswerOnlyNotChecked_whenLookupFailsInGracePeriod() {
+        FakeInteractionsChecker expiring = new FakeInteractionsChecker(PUBLISHED, daysBeforeNow(55));
+        expiring.din("00000001", "AAAAA001")
+                .failingDin("00000002", new IllegalStateException("database unavailable"));
+        expiring.interaction("AAAAA001", "BBBBB001", "0001", "3");
+
+        Vector<?> answer = Drugref.interactionsByRegionalIdentifier(
+                expiring, List.of("00000001", "00000002"), NOW);
+
+        assertThat(answer).hasSize(1);
+        assertThat(((Map<?, ?>) answer.get(0)).get("name")).isEqualTo("Interactions Not Checked");
+    }
+
+    @Test
+    @DisplayName("should still put the expiry warning before a checked answer in the licence grace period")
+    void shouldKeepExpiryWarning_whenCheckedInGracePeriod() {
+        FakeInteractionsChecker expiring = new FakeInteractionsChecker(PUBLISHED, daysBeforeNow(55));
+        expiring.din("00000001", "AAAAA001").din("00000002", "BBBBB001");
+        expiring.interaction("AAAAA001", "BBBBB001", "0001", "3");
+
+        Vector<?> answer = Drugref.interactionsByRegionalIdentifier(
+                expiring, List.of("00000001", "00000002"), NOW);
+
+        assertThat(answer.stream().map(entry -> (Object) ((Map<?, ?>) entry).get("name")).toList())
+                .first().isEqualTo("Interactions Service Expired on");
+        assertThat(answer.stream().map(entry -> (Object) ((Map<?, ?>) entry).get("id")).toList())
+                .containsExactly("0", "0001");
+    }
+
+    private static Date daysBeforeNow(long days) {
+        return new Date(NOW.getTime() - days * 24L * 60 * 60 * 1000);
+    }
+
     /** {@code count} DINs the fake does not know, so each costs one lookup and finds nothing. */
     private static List<String> distinctDins(int count) {
         List<String> dins = new ArrayList<>();

@@ -738,15 +738,19 @@ public class Drugref {
     	// grows with the square of the distinct ones, and any admitted lookup client can call this,
     	// so their number is capped. Over the cap the answer says that nothing was checked: an empty
     	// answer would read as "no interactions" to the prescriber.
+    	//
+    	// An unchecked answer is that one entry alone, even in the licence grace period. The
+    	// grace-period warning above has the same id ("0") and updated_at (now), which CARLOS
+    	// uses as an entry's key, so CARLOS would keep the warning and drop the entry saying the
+    	// check did not run.
     	Set<String> distinctDins = new LinkedHashSet<String>();
     	for (Object din : listOfDins){
     		distinctDins.add((String) din);
     	}
     	if(distinctDins.size() > MAX_INTERACTION_DINS){
     		logger.warn("Interaction check refused: "+distinctDins.size()+" distinct DINs, limit "+MAX_INTERACTION_DINS);
-    		retVec.add(notCheckedEntry(now, "This check named "+distinctDins.size()+" different drug identifiers. DrugRef checks at most "
-    				+MAX_INTERACTION_DINS+" at a time, so no interactions were checked."));
-    		return retVec;
+    		return notChecked(now, "This check named "+distinctDins.size()+" different drug identifiers. DrugRef checks at most "
+    				+MAX_INTERACTION_DINS+" at a time, so no interactions were checked.");
     	}
     	List<InteractionRecord> interactionsFull;
     	try{
@@ -755,8 +759,7 @@ public class Drugref {
     		// A lookup that failed is not a DIN without interactions: answer that nothing was
     		// checked, which CARLOS shows, rather than the records the other DINs found.
     		logger.error("Interaction check failed: a DIN lookup did not complete", e);
-    		retVec.add(notCheckedEntry(now, "DrugRef could not look up every drug identifier in this check, so no interactions were checked. Try again; if it keeps failing, check the DrugRef server log."));
-    		return retVec;
+    		return notChecked(now, "DrugRef could not look up every drug identifier in this check, so no interactions were checked. Try again; if it keeps failing, check the DrugRef server log.");
     	}
 		logger.debug("interactionsFull "+interactionsFull.size());
 
@@ -786,6 +789,16 @@ public class Drugref {
 		return retVec;
 	}
     
+    /**
+     * The whole answer to a check that was not performed: one {@link #notCheckedEntry} and
+     * nothing else, not even the licence grace-period warning.
+     */
+    private static Vector<Hashtable<String, Object>> notChecked(Date now, String body){
+    	Vector<Hashtable<String, Object>> answer = new Vector<>();
+    	answer.add(notCheckedEntry(now, body));
+    	return answer;
+    }
+
     /**
      * The single entry that tells the caller an interaction check was not performed, shaped like
      * an interaction record (significance 3) so CARLOS shows it to the prescriber.

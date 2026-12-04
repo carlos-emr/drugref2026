@@ -588,37 +588,62 @@ public class TablesDao {
      * in that group that have a current active status. This is used to find therapeutically
      * equivalent products (same ingredients, potentially different brands/manufacturers).</p>
      *
+     * <p>A database failure propagates. The interaction check is this lookup's caller, and an
+     * empty list there means "this drug has no classes to check", so a failed query answered
+     * with one would report a check with no interactions instead of a check that did not run.</p>
+     *
      * @param din the Drug Identification Number to search from
-     * @return a list of DIN strings for active products in the same AI group
+     * @return a list of DIN strings for active products in the same AI group; empty when the
+     *         DIN is not in the extract
+     * @throws RuntimeException when the lookup cannot query the database
      */
-        public List<String> findLikeDins(String din){
-    	 EntityManager em = JpaUtils.createEntityManager();
-         //EntityTransaction tx = em.getTransaction();
-    	 List<String> dins  = new ArrayList<String>();
-         //tx.begin();
-         try {
-             String queryStr = " select cds from CdDrugProduct cds where cds.drugIdentificationNumber = (:din) ";
-             Query query = em.createQuery(queryStr);
-             query.setParameter("din", din);
-             List<CdDrugProduct> list = query.getResultList();
-             if (list.size() > 0) {
-                  String aiGroupNo = list.get(0).getAiGroupNo();
-                  String queryStr2 = " select cds from CdDrugProduct cds, CdDrugStatus cdStat where cds.aiGroupNo = (:aiGroupNo) and cds.drugCode = cdStat.drugCode and cdStat.currentStatusFlag = 'Y'";
-                  Query query2 = em.createQuery(queryStr2);
-                  query2.setParameter("aiGroupNo", aiGroupNo);
-                  List<CdDrugProduct> activeList = query2.getResultList();
-                  for(CdDrugProduct cdp: activeList){
-                	  dins.add(cdp.getDrugIdentificationNumber());
-                  }
-             }
-         } catch (Exception e) {
-             e.printStackTrace();
-         } finally {
-             JpaUtils.close(em);
-         }
-         return dins;
+    public List<String> findLikeDins(String din) {
+        EntityManager em = likeDinsEntityManager();
+        try {
+            return findLikeDins(em, din);
+        } finally {
+            // An EntityManager that is already closed cannot be closed again, and trying would
+            // replace the query's own failure with that one.
+            if (em.isOpen()) {
+                JpaUtils.close(em);
+            }
+        }
     }
-    
+
+    /** The EntityManager {@link #findLikeDins(String)} queries with; a seam for its tests. */
+    EntityManager likeDinsEntityManager() {
+        return JpaUtils.createEntityManager();
+    }
+
+    /**
+     * The queries behind {@link #findLikeDins(String)}, on a caller-supplied EntityManager.
+     *
+     * @param em an open EntityManager
+     * @param din the Drug Identification Number to search from
+     * @return the DINs of active products in the same AI group; empty when the DIN is unknown
+     * @throws RuntimeException when a query fails
+     */
+    static List<String> findLikeDins(EntityManager em, String din) {
+        List<String> dins = new ArrayList<String>();
+        List<CdDrugProduct> list = em.createQuery(
+                " select cds from CdDrugProduct cds where cds.drugIdentificationNumber = (:din) ",
+                CdDrugProduct.class)
+                .setParameter("din", din)
+                .getResultList();
+        if (list.size() > 0) {
+            String aiGroupNo = list.get(0).getAiGroupNo();
+            List<CdDrugProduct> activeList = em.createQuery(
+                    " select cds from CdDrugProduct cds, CdDrugStatus cdStat where cds.aiGroupNo = (:aiGroupNo) and cds.drugCode = cdStat.drugCode and cdStat.currentStatusFlag = 'Y'",
+                    CdDrugProduct.class)
+                    .setParameter("aiGroupNo", aiGroupNo)
+                    .getResultList();
+            for (CdDrugProduct cdp : activeList) {
+                dins.add(cdp.getDrugIdentificationNumber());
+            }
+        }
+        return dins;
+    }
+
     /**
      * Lists distinct ingredient/strength/form combinations for drugs in a given AI group.
      *

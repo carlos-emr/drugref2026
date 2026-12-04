@@ -224,7 +224,7 @@ A DIN the interaction data does not hold has no classes and adds nothing. A DIN 
 
 **License expiry behavior:**
 - Active license: normal operation
-- 50-60 days expired: warning prepended, checks still run
+- 50-60 days expired: warning prepended, checks still run. An answer that says `Interactions Not Checked` (too many DINs, or a failed lookup) is still that one entry alone: the warning and that entry share `id` `0` and `updated_at`, which CARLOS uses to key entries, so CARLOS would otherwise keep the warning and drop the entry
 - >60 days expired: checks blocked, only expiry error returned
 
 ---
