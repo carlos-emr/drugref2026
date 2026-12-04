@@ -25,7 +25,9 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
+import org.junit.jupiter.api.io.TempDir;
 
+import java.nio.file.Path;
 import java.sql.DriverManager;
 import java.util.Hashtable;
 import java.util.UUID;
@@ -99,7 +101,8 @@ class DrugIdFromDinTest {
                 .isInstanceOf(NonUniqueResultException.class);
     }
 
-    @Test void usesTheDpdCodeEvenWhenTheProductIdPointsAtAnotherSearchEntry() throws Exception {
+    @Test
+    void usesTheDpdCodeEvenWhenTheProductIdPointsAtAnotherSearchEntry(@TempDir Path serverBase) throws Exception {
         int productId = seed("02247521", 71771);
         seed("00629367", 6529);
 
@@ -142,10 +145,12 @@ class DrugIdFromDinTest {
         var catalogue = new TablesDao() {
             @Override
             public Vector<Hashtable<String, Object>> getDrugByDIN(String din) {
-                return TablesDao.getDrugByDIN(em, din);
+                try (EntityManager requestEntityManager = factory.createEntityManager()) {
+                    return TablesDao.getDrugByDIN(requestEntityManager, din);
+                }
             }
         };
-        Vector<?> reply = (Vector<?>) DinXmlRpcTest.lookupEzetrol(catalogue);
+        Vector<?> reply = (Vector<?>) DinXmlRpcTest.lookupEzetrol(catalogue, serverBase);
         assertThat(reply).hasSize(1);
         var wireProduct = (Hashtable<?, ?>) reply.getFirst();
         assertThat(wireProduct.get("regional_identifier")).isEqualTo("02247521");

@@ -56,6 +56,19 @@
             <scope>test</scope>
         </dependency>
 
+        <!-- Tomcat itself, test scope only: the context-descriptor tests parse
+             META-INF/context.xml with Tomcat's own digester (a placeholder that
+             Tomcat cannot resolve is not caught by any XML check), and the servlet
+             tests run DrugrefService in an embedded Tomcat so peer addresses and
+             request bodies arrive exactly as they do in production. Keep it on the
+             Tomcat 11 line the deployments run. -->
+        <dependency>
+            <groupId>org.apache.tomcat.embed</groupId>
+            <artifactId>tomcat-embed-core</artifactId>
+            <version>11.0.29</version>
+            <scope>test</scope>
+        </dependency>
+
         <dependency>
             <groupId>commons-codec</groupId>
             <artifactId>commons-codec</artifactId>
