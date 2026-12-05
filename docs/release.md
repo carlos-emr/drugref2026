@@ -89,6 +89,66 @@ it. GitHub's tag-push event identifies the tagged commit and the default
 branch's name, so the workflow checks the branch head fetched by the runner.
 If `main` advances before validation, cut the next version from the new head.
 
+A re-run uses the workflow file of the tagged commit, so it repeats a fault in
+the workflow itself. The publish step for 1.0.0 failed that way, on its last
+check, after it had uploaded the assets and matched them against the build. In
+that case the draft already holds the built and attested files.
+
+Publish such a draft by hand only while the workflow's own rules still hold.
+The tag must still name `<commit>`, the commit the failed run built, which
+appears as that run's head commit. A full release must also still be newer than
+every published full release: consumers such as carlos-podman deploy the newest
+by publish time. If either has changed, leave the draft unpublished and release
+the next version.
+
+Otherwise, set `tag` and `commit` at the top of the block below, run it in
+bash, and then re-run the failed run. The block publishes the draft as the
+workflow would have, and stops at the first check that fails, before anything
+is published:
+
+- the draft must hold exactly the WAR and its checksum, the WAR must match the
+  checksum, and its attestation must name `<commit>` and the release workflow;
+- just before publishing, the tag must still name `<commit>` and no release
+  run may be queued or in progress, since one could publish between these
+  checks and the edit (a run that starts later must build and test before it
+  can publish);
+- for a full release, no newer full release may be published. A prerelease
+  never displaces a full release, so it is published as a prerelease that is
+  not marked latest.
+
+Until the block finishes, push no release tag, re-run no release run and
+publish nothing else by hand: its checks cannot hold those back. With the
+release published, the re-run verifies the WAR's attestation against the
+tag's commit and ends without building.
+
+```bash
+(
+  set -euo pipefail
+  tag='<tag>' commit='<commit>' repo=carlos-emr/drugref2026
+  war="drugref2-$tag.war" dir="$(mktemp -d)"
+  trap 'rm -rf -- "$dir"' EXIT
+  gh release download "$tag" --repo "$repo" --dir "$dir"
+  test "$(ls -A "$dir" | sort | paste -sd ' ' -)" = "$war $war.sha256"
+  (cd "$dir" && sha256sum -c "$war.sha256")
+  gh attestation verify "$dir/$war" --repo "$repo" \
+    --signer-workflow "$repo/.github/workflows/release.yml" \
+    --source-ref "refs/tags/$tag" --source-digest "$commit"
+  test "$(git ls-remote "https://github.com/$repo.git" "refs/tags/$tag^{}" | cut -f1)" = "$commit"
+  active="$(gh api --paginate "repos/$repo/actions/workflows/release.yml/runs?per_page=100" \
+    --jq '.workflow_runs[] | select(.status != "completed") | .status')"
+  test -z "$active"
+  case "$tag" in
+    *-*) gh release edit "$tag" --repo "$repo" --draft=false --prerelease --latest=false ;;
+    *)
+      newest="$(gh api --paginate "repos/$repo/releases?per_page=100" \
+        --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name' \
+        | { grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' || true; } | sort -V | tail -n 1)"
+      test -z "$newest" || test "$(printf '%s\n%s\n' "$newest" "$tag" | sort -V | tail -n 1)" = "$tag"
+      gh release edit "$tag" --repo "$repo" --draft=false --prerelease=false --latest ;;
+  esac
+)
+```
+
 ## Protecting the release tags
 
 The workflow refuses a tag that moves while it runs, but only the repository
