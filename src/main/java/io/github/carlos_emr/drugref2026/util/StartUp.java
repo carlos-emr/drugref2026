@@ -101,7 +101,7 @@ public class StartUp implements ServletContextListener {
 
 		// Initialize the Medi-Span interaction checker. This reads the licence_key property
 		// and loads the interaction database file in the background if licensed.
-		logger.info("About to start Interactions checker with key"+drugRefProperties.getProperty("licence_key"));
+		logger.info("Starting the drug interaction checker");
 		InteractionsCheckerFactory.start(); //Get the file loading
 		logger.info("LAST LINE IN contextInitialized");
 
