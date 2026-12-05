@@ -45,11 +45,11 @@ Drugref (handler -- 20+ public XML-RPC methods)
 | Language | Java (JDK) | 21 |
 | Application Server | Apache Tomcat | 11.0 |
 | Servlet API | Jakarta EE | 6.1 |
-| Dependency Injection | Spring Framework | 7.0.6 |
+| Dependency Injection | Spring Framework | 7.0.11 |
 | ORM | Hibernate ORM | 7.0.0.Final |
 | Connection Pool | HikariCP | 6.2.1 |
-| Database | MySQL/MariaDB or PostgreSQL | 9.1.0 / 42.7.4 (drivers) |
-| Logging | Log4j 2 | 2.24.3 |
+| Database | MySQL/MariaDB or PostgreSQL | MariaDB Connector/J 3.5.11 / PostgreSQL JDBC 42.7.15 |
+| Logging | Log4j 2 | 2.25.6 |
 | Build | Maven | 3.x |
 | Testing | JUnit 5, AssertJ | 5.11.4, 3.26.3 |
 | RPC Protocol | Custom XML-RPC 1.0 | Built-in |
