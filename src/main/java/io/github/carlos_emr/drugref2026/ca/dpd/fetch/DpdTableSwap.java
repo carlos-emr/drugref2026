@@ -81,6 +81,8 @@ public final class DpdTableSwap {
     static final String STATE_BACKUP = "BACKUP";
     /** The import was accepted; the previous dataset is being dropped. */
     static final String STATE_DISCARD = "DISCARD";
+    /** A restore has reached a table, recorded by position in {@link #SWAPPED_TABLES}. */
+    static final String STATE_RESTORE_PREFIX = "RESTORE_";
 
     /**
      * Marker column holding the comma-separated tables {@link #backupLiveTables()} actually
@@ -94,6 +96,7 @@ public final class DpdTableSwap {
     /**
      * Every table the import rebuilds. {@code history}, {@code utility} and any
      * site-specific tables are untouched by an update and so are not swapped.
+     * Keep the order stable because an interrupted restore records a position in this list.
      */
     static final String[] SWAPPED_TABLES = {
         "cd_drug_product", "cd_companies", "cd_active_ingredients", "cd_drug_status", "cd_form",
@@ -195,8 +198,9 @@ public final class DpdTableSwap {
      * Hibernate's startup validation still finds it). When it is {@code NULL}, or the marker
      * predates the column, the loop's fate is unknown and the table is left as it is, with a
      * warning naming both possibilities for the operator.
-     * If a recorded backup is missing, leave the remaining copies and marker in place for
-     * operator recovery. The live table could contain either restored or abandoned data.
+     * The marker records restore progress after removing each partial live table and before
+     * renaming its backup. A missing recorded backup beyond that point calls for operator
+     * recovery. Keep the remaining copies and marker in place.
      *
      * @return the number of tables restored
      */
@@ -207,19 +211,24 @@ public final class DpdTableSwap {
         List<String> moved;
         try (Connection con = connect(); Statement st = con.createStatement()) {
             moved = readMovedSet(con);
+            int restorePosition = -1;
             if (moved != null) {
-                for (String table : moved) {
-                    if (!tableExists(con, table + BACKUP_SUFFIX)) {
+                restorePosition = readRestorePosition(st);
+                for (int position = 0; position < SWAPPED_TABLES.length; position++) {
+                    String table = SWAPPED_TABLES[position];
+                    if (moved.contains(table) && !tableExists(con, table + BACKUP_SUFFIX)
+                            && (position > restorePosition || !tableExists(con, table))) {
                         throw new SQLException("DrugRef: recorded backup table " + table + BACKUP_SUFFIX
                                 + " is missing. Verify and restore the dataset before clearing the swap marker.");
                     }
                 }
             }
-            for (String table : SWAPPED_TABLES) {
+            for (int position = 0; position < SWAPPED_TABLES.length; position++) {
+                String table = SWAPPED_TABLES[position];
                 String backup = table + BACKUP_SUFFIX;
                 if (!tableExists(con, backup)) {
-                    if (tableExists(con, table)) {
-                        if (moved != null && !moved.contains(table)) {
+                    if ((moved == null || !moved.contains(table)) && tableExists(con, table)) {
+                        if (moved != null) {
                             // The backup provably completed and did not move this table,
                             // so it did not exist then: the import created it, and its rows
                             // belong to the abandoned run. Emptied, not dropped -- Hibernate
@@ -234,6 +243,12 @@ public final class DpdTableSwap {
                 }
                 if (tableExists(con, table)) {
                     dropTable(st, table);
+                }
+                if (moved != null && position > restorePosition) {
+                    // A retry can trust a live table at this position only after the partial
+                    // live table has been removed and the restore marker has been written.
+                    st.executeUpdate("UPDATE " + STATE_TABLE + " SET state = '"
+                            + STATE_RESTORE_PREFIX + position + "'");
                 }
                 renameTable(st, backup, table);
                 restored++;
@@ -256,6 +271,24 @@ public final class DpdTableSwap {
             }
         }
         return restored;
+    }
+
+    private int readRestorePosition(Statement statement) throws SQLException {
+        try (ResultSet result = statement.executeQuery("SELECT state FROM " + STATE_TABLE)) {
+            if (result.next() && result.getString(1).startsWith(STATE_RESTORE_PREFIX)) {
+                String state = result.getString(1);
+                try {
+                    int position = Integer.parseInt(state.substring(STATE_RESTORE_PREFIX.length()));
+                    if (position >= 0 && position < SWAPPED_TABLES.length) {
+                        return position;
+                    }
+                } catch (NumberFormatException malformed) {
+                    throw new SQLException("DrugRef: invalid restore position in swap marker", malformed);
+                }
+                throw new SQLException("DrugRef: restore position in swap marker is out of range");
+            }
+            return -1;
+        }
     }
 
     /**
@@ -325,9 +358,9 @@ public final class DpdTableSwap {
     /**
      * Settles an unfinished swap, if there is one.
      *
-     * <p>{@link #STATE_BACKUP} (or a {@code *_prev} set with no marker at all, which
-     * is what a build predating the marker leaves) means the import never completed:
-     * the previous dataset is restored. {@link #STATE_DISCARD} means the import was
+     * <p>{@link #STATE_BACKUP}, a recorded restore position, or a legacy {@code *_prev}
+     * set without a marker means the previous dataset must be restored.
+     * {@link #STATE_DISCARD} means the import was
      * accepted and only the cleanup was interrupted: the discard is finished, because
      * restoring here would mix the old dataset into the new one. A discard that fails is
      * still reported as committed — the marker already made the new dataset live, and a

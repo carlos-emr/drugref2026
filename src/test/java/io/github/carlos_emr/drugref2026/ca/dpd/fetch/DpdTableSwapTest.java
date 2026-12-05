@@ -450,6 +450,30 @@ class DpdTableSwapTest {
     }
 
     @Test
+    void shouldContinueRestoring_whenAnEarlierBackupAlreadyReplacedItsLiveTable() throws SQLException {
+        swap.backupLiveTables();
+        try (Statement st = con.createStatement()) {
+            st.execute("CREATE TABLE cd_drug_search (id int primary key, name varchar(200))");
+            st.execute("INSERT INTO cd_drug_search VALUES (99, 'HALF-BUILT')");
+            st.execute("CREATE VIEW blocks_search_drop AS SELECT id FROM cd_drug_search");
+        }
+
+        assertThatThrownBy(swap::recoverInterruptedSwap).isInstanceOf(SQLException.class);
+        assertThat(swap.readState()).isEqualTo(DpdTableSwap.STATE_RESTORE_PREFIX + "0");
+        assertThat(exists("cd_drug_product_prev")).isFalse();
+        assertThat(exists("cd_drug_search_prev")).isTrue();
+        try (Statement st = con.createStatement()) {
+            st.execute("DROP VIEW blocks_search_drop");
+        }
+
+        DpdTableSwap.restoreIfInterrupted(swap);
+
+        assertThat(scalar("SELECT brand_name FROM cd_drug_product")).isEqualTo("OLD-AMOXICILLIN");
+        assertThat(scalar("SELECT name FROM cd_drug_search")).isEqualTo("OLD-AMOXICILLIN 500MG");
+        assertThat(swap.readState()).isNull();
+    }
+
+    @Test
     void shouldEmptyAnImportCreatedTable_whenTheBackupProvablyCompleted() throws SQLException {
         // The fixture has no cd_companies, so backupLiveTables() has nothing to move for it
         // and records that fact. The abandoned import then creates it. On restore that table
