@@ -29,6 +29,9 @@ In the DevContainer, the Dockerfile copies a properties file to `/root/drugref2.
 | `scheduled_timer` | Medi-Span status poll interval (ms) | `300000` (5 minutes) |
 | `licence_key` | Medi-Span license key | (none) |
 | `DPD_BASE_URL` | Health Canada DPD download URL; the three archive names are appended to it. Point it at a local mirror to run an update offline. | `https://www.canada.ca/content/dam/hc-sc/documents/services/drug-product-database` |
+| `drugref.allowedRemoteAddresses` | Extra client addresses (IP literals or CIDR ranges) allowed to call DrugRef, in addition to loopback. A JVM system property of the same name takes precedence. See [Access control](#access-control). | *(empty: loopback only)* |
+| `drugref.adminAllowedRemoteAddresses` | Extra client addresses allowed to call `updateDB` and `getUpdateStatus`, in addition to loopback. A JVM system property of the same name takes precedence. | *(empty: loopback only)* |
+| `drugref.sharedSecret` | Optional secret of at least 32 characters. A request carrying it in the `X-DrugRef-Secret` header may call the read-only methods from any address the servlet sees (an external descriptor's address valve, if any, still applies first). Read from this file only, never from a system property. See [Shared secret](#shared-secret). | *(empty: disabled)* |
 
 > **The bundled `db_user` / `db_password` defaults are non-functional placeholders —
 > supplying real credentials in the external overlay is REQUIRED.** They name an
@@ -104,6 +107,106 @@ the explicit opt-out, and string reads still return the original empty string.
 `DrugrefProperties.isMysql()` recognizes both MySQL and MariaDB URLs so imported
 search indexes continue to use the MySQL/MariaDB prefix-index syntax.
 `isPostgres()` retains its existing meaning.
+
+---
+
+## Access control
+
+DrugRef speaks XML-RPC without user authentication, so it admits callers by network
+address, or by an optional shared secret. `DrugrefService` enforces this itself on
+every POST, so it holds even where a context descriptor is missing or wrong:
+
+1. **Caller gate.** The caller (`request.getRemoteAddr()`, i.e. after any
+   `RemoteIpValve`) must be a loopback address or inside `drugref.allowedRemoteAddresses`,
+   or the request must carry the configured `drugref.sharedSecret` in its
+   `X-DrugRef-Secret` header. Anyone else gets HTTP 403 and nothing is read or dispatched.
+2. **Size cap.** A body over 256 KiB gets HTTP 413: refused on its declared
+   `Content-Length`, or, for a chunked body, after reading one byte past the cap.
+3. **Method list.** Only the methods in `DrugrefRemoteMethods` are callable: the
+   read-only lookups CARLOS uses, and the administrative `updateDB` (rebuilds the
+   whole database) and `getUpdateStatus` (its progress, whose failure text can name
+   database hosts and paths). The administrative two additionally need the caller to
+   be loopback, or at an address in both `drugref.adminAllowedRemoteAddresses` and
+   `drugref.allowedRemoteAddresses`; any other admitted caller gets fault code 403.
+   The shared secret does not grant them and does not stand in for
+   `drugref.allowedRemoteAddresses` here.
+
+GET is not gated by the servlet: it reaches no handler method and answers 405 from
+any address, which deployment health checks use. Where an external descriptor adds an
+address valve, that valve answers 403 to an address it does not list, GET included.
+
+### Settings
+
+Both settings take IP addresses and CIDR ranges, IPv4 and IPv6, separated by commas
+(`10.0.0.0/8,fd00::/8,192.0.2.7`). Loopback is always allowed and need not be listed.
+Host names are not accepted, and no entry or caller address is ever looked up in DNS.
+An IPv4-mapped IPv6 range is read as written, in IPv6 bits: `::ffff:192.0.2.0/120`
+covers 192.0.2.0 to 192.0.2.255, and a prefix outside 96 to 128 is refused. The servlet
+logs and skips an entry that does not parse, so a typo narrows access instead of
+widening it. An address in
+`drugref.adminAllowedRemoteAddresses` must also be admitted by
+`drugref.allowedRemoteAddresses`: an administrator-listed address that is not, is not an
+administrator, even when its requests carry the shared secret.
+
+Each is read once, when the servlet starts, from the JVM system property of that name
+(`CATALINA_OPTS=-Ddrugref.allowedRemoteAddresses=...`), or else from
+`drugref2.properties`; either works. The effective lists are logged at startup
+(`DrugRef: XML-RPC callers allowed from: ...`). The WAR's own context descriptor adds
+no address check of its own, so these settings are the whole address rule unless an
+external descriptor adds a valve (see [Context descriptor](#context-descriptor)).
+
+| Deployment | How CARLOS reaches DrugRef | Setting needed |
+|------------|----------------------------|----------------|
+| CARLOS Debian package | same Tomcat, `http://127.0.0.1:18080/...` | none |
+| carlos-podman | same pod network namespace, `http://127.0.0.1:8180/...` | none |
+| Separate container or host (e.g. the CARLOS devcontainer, `http://drugref:8080/...` over a bridge network) | the caller's container or host address | `drugref.allowedRemoteAddresses` covering CARLOS, and `drugref.adminAllowedRemoteAddresses` too if CARLOS's Update DrugRef Database page should work |
+
+For the CARLOS devcontainer that means, for example,
+`DRUGREF_CATALINA_OPTS="-Ddrugref.allowedRemoteAddresses=172.16.0.0/12,10.0.0.0/8,192.168.0.0/16 -Ddrugref.adminAllowedRemoteAddresses=172.16.0.0/12,10.0.0.0/8,192.168.0.0/16"`.
+
+### Shared secret
+
+`drugref.sharedSecret` admits a request that carries the same value in an
+`X-DrugRef-Secret` header, whatever address the servlet sees it from. It is meant for
+clients whose address cannot be pinned down in advance. Things to know before setting it:
+
+- **CARLOS does not send it.** CARLOS's XML-RPC client sends no custom headers, so
+  CARLOS itself still needs loopback or `drugref.allowedRemoteAddresses`.
+- **Read-only methods only.** The secret never grants `updateDB` or
+  `getUpdateStatus`. Those still need loopback, or an address in both
+  `drugref.adminAllowedRemoteAddresses` and `drugref.allowedRemoteAddresses`; a caller
+  the secret alone admitted gets fault code 403 from them wherever its address is listed.
+- **At least 32 characters** after trimming, for example `openssl rand -hex 32`. A
+  shorter value is logged as an error and ignored, so the gate stays address-only.
+- **`drugref2.properties` only.** A `-D` system property would be visible to every
+  local user in the process list, so none is read. Keep the file readable only by the
+  Tomcat user. The value is never logged; the startup line only says
+  `or with a valid X-DrugRef-Secret` when one is in force.
+- **Cleartext over HTTP.** Anyone who can watch the traffic can replay the header. Use
+  it only on a private network or behind TLS.
+- **An external descriptor's valve comes first.** The WAR's own descriptor has no
+  address valve, but an external descriptor may add one (each CARLOS deployment's
+  does). Tomcat runs it before the servlet reads the header, so a secret-bearing
+  caller at an address that valve does not list gets HTTP 403 all the same.
+
+### Context descriptor
+
+`src/main/webapp/META-INF/context.xml` declares no valve: `DrugrefService` is the
+access control, and the servlet is the only thing the WAR serves (no other servlet,
+filter, JSP or static file; `ContextDescriptorTest` fails the build if one is added).
+An address valve there would run before the servlet and see neither
+`drugref2.properties`, the shared secret nor the GET rule, so it would refuse callers
+the servlet admits. Earlier versions declared a `RemoteCIDRValve` whose
+`${name:default}` placeholder Tomcat never resolved, so with that descriptor in use
+DrugRef refused every caller, loopback included.
+
+An external descriptor (`$CATALINA_BASE/conf/Catalina/localhost/drugref2.xml`)
+replaces the WAR's file entirely. The CARLOS Debian package, carlos-podman and the
+devcontainer in the CARLOS repository (carlos-emr/carlos; this repository's own
+devcontainer deploys the WAR alone) each install one with its own `RemoteCIDRValve`. Such a valve is
+an extra address check that Tomcat applies first: keep its `allow` list in step with
+`drugref.allowedRemoteAddresses`, and include the address of any shared-secret
+client. The servlet's own checks apply either way.
 
 ---
 

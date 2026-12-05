@@ -111,6 +111,17 @@ public final class XmlRpcUtils {
         sb.append("</value>");
     }
 
+    /**
+     * The deepest a value may nest arrays and structs, counting the outermost value as one. CARLOS
+     * and DrugRef exchange values a few levels deep; the limit stops a request of a few hundred
+     * kilobytes from spending stack and parse work on thousands of levels before its method is
+     * looked up and authorized. It is the deepest the JDK's default {@code jdk.xml.maxElementDepth}
+     * (100) lets through: a call or response envelope takes three element levels and each value
+     * level three more, so an untyped value at the 33rd level sits at element depth 100. Every
+     * request the parser accepts by default therefore decodes as it did before the limit.
+     */
+    static final int MAX_VALUE_DEPTH = 33;
+
     /** Creates a DocumentBuilderFactory with XXE protection enabled. */
     public static DocumentBuilderFactory createSafeDocumentBuilderFactory() throws Exception {
         DocumentBuilderFactory factory = DocumentBuilderFactory.newInstance();
@@ -170,12 +181,32 @@ public final class XmlRpcUtils {
 
     /** Deserializes a single XML-RPC value node into its Java equivalent. */
     public static Object parseValue(Node valueNode) throws Exception {
+        return parseValue(valueNode, 1);
+    }
+
+    /**
+     * Decodes a value at the given nesting depth (the outermost value is 1). The JDK's default
+     * {@code jdk.xml.maxElementDepth} already refuses deeper documents while parsing, but an
+     * operator can lift that, so the decoder keeps its own budget: it recurses once per level.
+     */
+    private static Object parseValue(Node valueNode, int depth) throws Exception {
+        if (depth > MAX_VALUE_DEPTH) {
+            throw new XmlRpcFaultException(0, "XML-RPC value nested more than " + MAX_VALUE_DEPTH + " levels deep");
+        }
         Element child = getFirstChildElement(valueNode);
         if (child == null) {
             return valueNode.getTextContent();
         }
 
         String tag = child.getTagName();
+        // Containers are decoded member by member. Reading their whole text first, as scalars
+        // are read, would walk every level below once per level above it.
+        if ("array".equals(tag)) {
+            return parseArray(child, depth);
+        }
+        if ("struct".equals(tag)) {
+            return parseStruct(child, depth);
+        }
         String text = child.getTextContent();
 
         return switch (tag) {
@@ -197,8 +228,6 @@ public final class XmlRpcUtils {
             }
             case "dateTime.iso8601" -> parseDateTimeIso8601(text);
             case "base64" -> Base64.getDecoder().decode(text);
-            case "array" -> parseArray(child);
-            case "struct" -> parseStruct(child);
             default -> text;
         };
     }
@@ -214,21 +243,21 @@ public final class XmlRpcUtils {
         throw new XmlRpcFaultException(0, "Cannot parse dateTime.iso8601 value: '" + text + "'");
     }
 
-    private static Vector<Object> parseArray(Element arrayElem) throws Exception {
+    private static Vector<Object> parseArray(Element arrayElem, int depth) throws Exception {
         Vector<Object> vec = new Vector<>();
         NodeList dataNodes = arrayElem.getElementsByTagName("data");
         if (dataNodes.getLength() > 0) {
             Node data = dataNodes.item(0);
             for (Node n = data.getFirstChild(); n != null; n = n.getNextSibling()) {
                 if (n.getNodeType() == Node.ELEMENT_NODE && "value".equals(n.getNodeName())) {
-                    vec.add(parseValue(n));
+                    vec.add(parseValue(n, depth + 1));
                 }
             }
         }
         return vec;
     }
 
-    private static Hashtable<String, Object> parseStruct(Element structElem) throws Exception {
+    private static Hashtable<String, Object> parseStruct(Element structElem, int depth) throws Exception {
         Hashtable<String, Object> ht = new Hashtable<>();
         for (Node n = structElem.getFirstChild(); n != null; n = n.getNextSibling()) {
             if (n.getNodeType() == Node.ELEMENT_NODE && "member".equals(n.getNodeName())) {
@@ -239,7 +268,7 @@ public final class XmlRpcUtils {
                     if ("name".equals(c.getNodeName())) {
                         name = c.getTextContent();
                     } else if ("value".equals(c.getNodeName())) {
-                        value = parseValue(c);
+                        value = parseValue(c, depth + 1);
                     }
                 }
                 if (name != null && value != null) {

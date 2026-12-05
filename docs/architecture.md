@@ -10,19 +10,27 @@ Every client interaction follows this path:
    Body: XML-RPC methodCall document
 
 2. DrugrefService.doPost() receives the request
-   Sets response content type to text/xml
+   a. Refuses with 403 a caller that is not loopback, not in
+      drugref.allowedRemoteAddresses and presents no valid X-DrugRef-Secret
+   b. Refuses with 413 a body over 256 KiB (declared length, then a
+      bounded readNBytes)
+   c. Sets response content type to text/xml
 
 3. SimpleXmlRpcServer.execute() processes the XML-RPC envelope:
    a. XmlRpcUtils.parseRequest() deserializes XML into method name + parameters
-   b. invokeMethod() uses Java reflection to find and call the matching
-      public method on the Drugref handler instance
-   c. Type coercion converts XML-RPC types to Java types:
+   b. Faults unless the method is on DrugrefRemoteMethods' lists; the
+      administrative ones (updateDB, getUpdateStatus) also need a caller on
+      loopback or at an address in both drugref.adminAllowedRemoteAddresses
+      and drugref.allowedRemoteAddresses (fault code 403 otherwise)
+   c. invokeMethod() uses Java reflection to find and call the matching
+      method on the Drugref handler instance
+   d. Type coercion converts XML-RPC types to Java types:
       - int/i4 -> Integer/int
       - string -> String
       - boolean -> Boolean/boolean
       - array -> Vector
       - struct -> Hashtable
-   d. XmlRpcUtils.buildResponse() serializes the return value back to XML-RPC
+   e. XmlRpcUtils.buildResponse() serializes the return value back to XML-RPC
 
 4. Drugref.methodName() executes:
    - Most methods delegate to TablesDao for JPA/JPQL queries
@@ -149,6 +157,9 @@ It performs pairwise comparisons across all drugs in a list and returns interact
 
 ## Security Features
 
+- **Caller gate**: `DrugrefService` admits loopback, `drugref.allowedRemoteAddresses`, and requests whose `X-DrugRef-Secret` header matches the optional `drugref.sharedSecret` (compared in constant time over SHA-256 digests); HTTP 403 otherwise; see [configuration.md](configuration.md#access-control)
+- **Request size cap**: bodies over 256 KiB are refused with HTTP 413. A declared `Content-Length` over the cap is refused before the servlet reads any of the body; a chunked body is read up to 256 KiB plus one byte, and refused once that extra byte arrives. These limits bound what the servlet reads and buffers, not what Tomcat receives: Tomcat then reads and discards the rest of the body, up to its connector's `maxSwallowSize` (2 MiB by default), so the client can see the 413. Past that, Tomcat closes the connection, and the client may get a reset instead of the 413
+- **Method allowlist**: only `DrugrefRemoteMethods` are remotely callable; `updateDB` and `getUpdateStatus` additionally need loopback or an address in both `drugref.adminAllowedRemoteAddresses` and `drugref.allowedRemoteAddresses` (the shared secret neither grants them nor stands in for the second list)
 - **XXE Prevention**: `DocumentBuilderFactory` disables DOCTYPE declarations and external entities in `XmlRpcUtils`
 - **Parameterized Queries**: JPA named parameters prevent SQL injection
 - **Connection Pooling**: HikariCP manages database connections with timeouts

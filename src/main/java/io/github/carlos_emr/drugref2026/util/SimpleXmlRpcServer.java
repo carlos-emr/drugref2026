@@ -16,10 +16,11 @@
  */
 package io.github.carlos_emr.drugref2026.util;
 
-import java.io.InputStream;
 import java.io.OutputStream;
 import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
+import java.util.HashSet;
+import java.util.Set;
 import java.util.Vector;
 
 import org.apache.logging.log4j.Logger;
@@ -28,42 +29,87 @@ import org.apache.logging.log4j.Logger;
  * Minimal XML-RPC 1.0 server that dispatches method calls to a handler object
  * via reflection. Replaces the removed {@code org.apache.xmlrpc.XmlRpcServer}.
  *
- * <p>The handler's public methods are the XML-RPC endpoints. Method names in
- * the XML-RPC request are matched to Java method names on the handler. Parameter
- * types are matched by count and the handler method is invoked via reflection.</p>
+ * <p>Only the methods named in the server's two lists are callable. Method names in
+ * the XML-RPC request are matched to Java method names on the handler; parameter
+ * types are matched by count and the handler method is invoked via reflection.
+ * A public handler method that is not listed answers exactly like one that does not
+ * exist, so the lists, not Java visibility, define the remote surface: reflection over
+ * every public method had also exposed {@code Object}'s methods and any helper that
+ * happened to be public.</p>
+ *
+ * <p>The caller decides how much of the request it will read; this class never reads
+ * a stream itself (see {@code DrugrefService}, which bounds the body).</p>
  */
 public class SimpleXmlRpcServer {
 
     private static final Logger logger = MiscUtils.getLogger();
 
+    /**
+     * Fault code answered when a listed administrative method is called by a caller
+     * not cleared to administer. Non-zero on purpose: CARLOS reads fault code 0 as
+     * "no result" and logs a non-zero code as an error, which is what this is.
+     */
+    public static final int FAULT_NOT_PERMITTED = 403;
+
     private final Object handler;
+    private final Set<String> readOnlyMethods;
+    private final Set<String> administrativeMethods;
 
     /**
      * Creates a server that dispatches XML-RPC calls to the given handler object.
      *
-     * @param handler the object whose public methods serve as XML-RPC endpoints
+     * @param handler               the object whose methods serve as XML-RPC endpoints
+     * @param readOnlyMethods       names callable by every caller the endpoint admits
+     * @param administrativeMethods names callable only when {@link #execute} is told the
+     *                              caller may administer
+     * @throws IllegalArgumentException if a name appears in both lists
      */
-    public SimpleXmlRpcServer(Object handler) {
+    public SimpleXmlRpcServer(Object handler, Set<String> readOnlyMethods, Set<String> administrativeMethods) {
+        Set<String> overlap = new HashSet<>(readOnlyMethods);
+        overlap.retainAll(administrativeMethods);
+        if (!overlap.isEmpty()) {
+            throw new IllegalArgumentException("methods listed as both read-only and administrative: " + overlap);
+        }
         this.handler = handler;
+        this.readOnlyMethods = Set.copyOf(readOnlyMethods);
+        this.administrativeMethods = Set.copyOf(administrativeMethods);
     }
 
     /**
-     * Reads an XML-RPC request from the input stream, invokes the named method
-     * on the handler, and writes the XML-RPC response to the output stream.
+     * Parses an XML-RPC request, invokes the named method on the handler if the caller
+     * may call it, and writes the XML-RPC response (a fault on any failure).
      *
-     * @param in  the request input stream
-     * @param out the response output stream
+     * @param request       the complete request body, already read and size-checked
+     * @param out           the response output stream
+     * @param mayAdminister whether the caller may invoke the administrative methods
+     * @param caller        the caller's address for log lines, already made safe to log
+     *                      ({@link RemoteAddressAllowlist#forLog}); logged as given
      */
-    public void execute(InputStream in, OutputStream out) {
+    public void execute(byte[] request, OutputStream out, boolean mayAdminister, String caller) {
         String responseXml;
         try {
-            String requestXml = new String(in.readAllBytes(), StandardCharsets.UTF_8);
+            String requestXml = new String(request, StandardCharsets.UTF_8);
             Object[] parsed = XmlRpcUtils.parseRequest(requestXml);
             String methodName = (String) parsed[0];
             @SuppressWarnings("unchecked")
             Vector<Object> params = (Vector<Object>) parsed[1];
 
             logger.debug("XML-RPC call: " + methodName + " with " + params.size() + " params");
+
+            if (administrativeMethods.contains(methodName)) {
+                if (!mayAdminister) {
+                    // methodName is one of the listed administrative names here, never request text.
+                    logger.warn("DrugRef: refused administrative XML-RPC call '" + methodName + "' from "
+                            + caller + ": not loopback, or not in both drugref.adminAllowedRemoteAddresses"
+                            + " and drugref.allowedRemoteAddresses");
+                    throw new XmlRpcFaultException(FAULT_NOT_PERMITTED, "'" + methodName
+                            + "' may only be called from loopback or from an address in both"
+                            + " drugref.adminAllowedRemoteAddresses and drugref.allowedRemoteAddresses");
+                }
+            } else if (!readOnlyMethods.contains(methodName)) {
+                throw new XmlRpcFaultException(0, "No method '" + methodName + "' with "
+                        + params.size() + " parameter(s) is available");
+            }
 
             Object result = invokeMethod(methodName, params);
             responseXml = XmlRpcUtils.buildResponse(result);
@@ -120,7 +166,7 @@ public class SimpleXmlRpcServer {
         }
 
         throw new XmlRpcFaultException(0, "No method '" + methodName + "' with "
-                + params.size() + " parameter(s) found on handler " + handler.getClass().getName());
+                + params.size() + " parameter(s) is available");
     }
 
     /**
