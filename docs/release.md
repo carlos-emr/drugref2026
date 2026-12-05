@@ -89,6 +89,25 @@ it. GitHub's tag-push event identifies the tagged commit and the default
 branch's name, so the workflow checks the branch head fetched by the runner.
 If `main` advances before validation, cut the next version from the new head.
 
+A re-run uses the workflow file of the tagged commit, so it repeats a fault in
+the workflow itself. The publish step for 1.0.0 failed that way, on its last
+check, after it had uploaded the assets and matched them against the build. In
+that case the draft already holds the built and attested files: verify them,
+publish the draft as the workflow would have, then re-run the run. With the
+release published, the re-run verifies the WAR's attestation against the
+tag's commit and ends without building.
+
+```bash
+gh release download <tag> --repo carlos-emr/drugref2026
+sha256sum -c drugref2-<tag>.war.sha256
+gh attestation verify drugref2-<tag>.war --repo carlos-emr/drugref2026 \
+  --signer-workflow carlos-emr/drugref2026/.github/workflows/release.yml \
+  --source-ref refs/tags/<tag> --source-digest <commit>
+gh release edit <tag> --repo carlos-emr/drugref2026 --draft=false --prerelease=false --latest
+```
+
+For a prerelease, publish with `--draft=false --prerelease --latest=false`.
+
 ## Protecting the release tags
 
 The workflow refuses a tag that moves while it runs, but only the repository

@@ -236,7 +236,17 @@ jobs:
             printf 'on the release:\n%s\nbuilt:\n%s\n' "$stored" "$built"
             exit 1
           fi
-          current="$(gh api "repos/$REPO/commits/tags/$RELEASE_TAG" --jq '.sha')"
+          # Peel the tag through the git database API, as "Validate the tag"
+          # reads it. The commits API answers tags/<name> with HTTP 422 when
+          # the name is a version such as 1.0.0, which failed 1.0.0's publish.
+          tag_object="$(gh api "repos/$REPO/git/ref/tags/$RELEASE_TAG" \
+            --jq 'select(.object.type == "tag") | .object.sha')"
+          if [ -z "$tag_object" ]; then
+            echo "::error::$RELEASE_TAG no longer names an annotated tag"
+            exit 1
+          fi
+          current="$(gh api "repos/$REPO/git/tags/$tag_object" \
+            --jq 'select(.object.type == "commit") | .object.sha')"
           if [ "$current" != "$TAGGED_COMMIT" ]; then
             echo "::error::$RELEASE_TAG now resolves to $current, expected $TAGGED_COMMIT"
             exit 1
