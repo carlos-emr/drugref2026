@@ -118,10 +118,10 @@ Same as above but with right-anchored matching.
 ## Drug Lookup Methods
 
 ### `get_drug(String pKey, boolean html)`
-Retrieve full drug details by internal primary key (as String).
+Retrieve full drug details by `CdDrugSearch.id`, the search-table primary key, as a string. To look up a drug by DIN, use `get_drug_by_DIN`.
 
 ### `get_drug(int pKey, boolean html)`
-Convenience overload accepting an integer primary key.
+Convenience overload accepting the same `CdDrugSearch.id` as an integer.
 
 ### `get_drug_by_DIN(String DIN, boolean bvalue)`
 Retrieve full drug details by DIN (Drug Identification Number), including leading zeros. The product's DPD drug code links the product to its catalogue details. An unknown DIN returns an empty array. An ambiguous product or a failed query returns a nonzero XML-RPC fault. DIN lookups remain available while a DPD update downloads its archives. During an in-place rebuild, they return a fault until a complete catalogue is committed or restored. When a catalogue ingredient has no recorded strength, both DIN and representative-generic monographs return blank strength and unit fields.

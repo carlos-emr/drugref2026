@@ -65,7 +65,7 @@ public class DinXmlRpcTest {
     }
 
     /** Queries the supplied catalogue through the production servlet over loopback HTTP. */
-    public static synchronized Object lookupEzetrol(TablesDao dao, Path serverBase) throws Exception {
+    public static Object lookupEzetrol(TablesDao dao, Path serverBase) throws Exception {
         String body = """
                 <methodCall>
                   <methodName>get_drug_by_DIN</methodName>
@@ -82,10 +82,14 @@ public class DinXmlRpcTest {
         connector.setProperty("address", "127.0.0.1");
 
         Context context = tomcat.addContext("/drugref2", serverBase.toString());
-        Tomcat.addServlet(context, "DrugrefService", new DrugrefService());
+        Tomcat.addServlet(context, "DrugrefService", new DrugrefService() {
+            @Override
+            Object createHandler() {
+                return new Drugref(dao);
+            }
+        });
         context.addServletMappingDecoded("/DrugrefService", "DrugrefService");
 
-        FixtureCatalogue.active = dao;
         try {
             tomcat.start();
             URI endpoint = URI.create("http://127.0.0.1:" + connector.getLocalPort() + "/drugref2/DrugrefService");
@@ -105,23 +109,8 @@ public class DinXmlRpcTest {
             try {
                 tomcat.stop();
             } finally {
-                FixtureCatalogue.active = null;
                 tomcat.destroy();
             }
-        }
-    }
-
-    /** Test Spring uses this bean to pass each request to its own catalogue fixture. */
-    public static final class FixtureCatalogue extends TablesDao {
-        private static volatile TablesDao active;
-
-        @Override
-        public Vector<Hashtable<String, Object>> getDrugByDIN(String din) {
-            TablesDao fixture = active;
-            if (fixture == null) {
-                throw new IllegalStateException("No DIN fixture for the current request");
-            }
-            return fixture.getDrugByDIN(din);
         }
     }
 }

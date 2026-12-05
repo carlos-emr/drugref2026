@@ -57,7 +57,7 @@ publish unless:
 - the tag is `MAJOR.MINOR.PATCH` or `MAJOR.MINOR.PATCH-<suffix>`;
 - the tag is annotated;
 - the tag still names the commit the run started for;
-- the tag names the head of the default branch;
+- for a new release, the tag names the default branch head observed by the runner;
 - `pom.xml` `<version>` equals the tag;
 - for a full release, no newer full release is already published.
 
@@ -69,10 +69,13 @@ It then:
 3. publishes `drugref2-<version>.war` and `drugref2-<version>.war.sha256`
    with a build-provenance attestation, after checking that the release holds
    exactly those two files, by name, with the digests just built;
-4. marks a suffixed tag as a prerelease, and any other tag as the latest
-   release.
+4. marks a suffixed tag as a prerelease, and a newer full version as the latest
+   release. The workflow compares full releases numerically by major, minor, and
+   patch version. It queues release runs so another tag cannot publish between
+   the version check and publication.
 
-A run for a tag whose release is already published does nothing.
+A run for a published tag verifies the existing WAR's attestation against the
+tag's commit. A match ends the run without uploading or publishing anything.
 
 ## Retrying a release
 
@@ -81,9 +84,10 @@ test or a network error), use **Re-run jobs** on that run. The re-run repeats
 every check, then builds and publishes, reusing any draft release the first
 attempt created.
 
-A re-run still requires the tag to name the head of `main`. If `main` moved
-after the tag was pushed, the version cannot be released: release the new
-head as the next version instead. Never move the tag.
+An unpublished tag must still name the head of `main` when the run validates
+it. GitHub's tag-push event identifies the tagged commit and the default
+branch's name, so the workflow checks the branch head fetched by the runner.
+If `main` advances before validation, cut the next version from the new head.
 
 ## Protecting the release tags
 

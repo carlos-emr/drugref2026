@@ -3,8 +3,8 @@
 # GitHub release. carlos-emr/carlos packages DrugRef from the release it pins
 # in debian/drugref.pin, and carlos-podman's `auto` mode deploys the WAR of
 # the newest full release by publish time, so every published release must be
-# exactly what the default branch held when it was tagged, and no full release
-# may be published after a newer one.
+# built from the tag's commit at the head of the default branch, and no full
+# release may be published after a newer one.
 #
 # Release contract (docs/release.md):
 # - the tag IS the version: MAJOR.MINOR.PATCH, or MAJOR.MINOR.PATCH-<suffix>
@@ -15,8 +15,8 @@
 # - a full release is newer than every full release already published.
 #
 # There is deliberately no manual trigger. A run that fails is retried with
-# "Re-run jobs", which repeats every check below, so no path publishes a tag
-# that is not the head of the default branch.
+# "Re-run jobs". An unpublished tag must still name the default branch's head
+# when the run validates it.
 
 name: Release
 
@@ -26,16 +26,16 @@ on:
       - "[0-9]*"
 
 concurrency:
-  # One queue per tag, so a run for another tag can never replace a pending one.
-  group: release-${{ github.ref_name }}
-  cancel-in-progress: false
+  # Serialize the version check and publish across tags without replacing queued runs.
+  group: drugref-release
+  queue: max
 
 permissions:
   contents: read
 
 jobs:
   release:
-    name: Build, test, attest and publish
+    name: Verify or build, test, attest and publish
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -96,11 +96,6 @@ jobs:
             echo "::error::$RELEASE_TAG names $tagged, but this run started for $GITHUB_SHA; a release tag must not move"
             exit 1
           fi
-          head="$(git rev-parse "refs/remotes/origin/$DEFAULT_BRANCH")"
-          if [ "$tagged" != "$head" ]; then
-            echo "::error::$RELEASE_TAG names $tagged, but the head of $DEFAULT_BRANCH is $head; release the head of $DEFAULT_BRANCH under the next version"
-            exit 1
-          fi
           pom_version="$(python3 - <<'PY'
           import xml.etree.ElementTree as ET
           print(ET.parse("pom.xml").getroot().findtext("{http://maven.apache.org/POM/4.0.0}version").strip())
@@ -110,16 +105,40 @@ jobs:
             echo "::error::$RELEASE_TAG does not match pom.xml <version> ($pom_version); set the version before tagging"
             exit 1
           fi
+          echo "TAGGED_COMMIT=$tagged" >> "$GITHUB_ENV"
 
-      - name: Skip if the release is already published
+      - name: Verify any already-published release
         run: |
-          set -eu
-          if draft=$(gh release view "$RELEASE_TAG" --repo "$REPO" --json isDraft --jq '.isDraft' 2>/dev/null) \
-              && [ "$draft" = false ]; then
-            echo "Release $RELEASE_TAG is already published; nothing to do."
-            echo "SKIP=true" >> "$GITHUB_ENV"
-          else
+          set -euo pipefail
+          published="$(gh api --paginate "repos/$REPO/releases?per_page=100" \
+            --jq ".[] | select(.tag_name == \"$RELEASE_TAG\" and .draft == false) | .id")"
+          if [ -z "$published" ]; then
             echo "SKIP=false" >> "$GITHUB_ENV"
+            exit 0
+          fi
+          # A rerun may be for a new push of an existing tag. Check the stored
+          # WAR's provenance before treating that release as already complete.
+          name="drugref2-$RELEASE_TAG.war"
+          download_dir="$(mktemp -d)"
+          trap 'rm -rf -- "$download_dir"' EXIT
+          gh release download "$RELEASE_TAG" --repo "$REPO" --pattern "$name" --dir "$download_dir"
+          if ! gh attestation verify "$download_dir/$name" --repo "$REPO" \
+              --signer-workflow "$REPO/.github/workflows/release.yml" \
+              --source-ref "refs/tags/$RELEASE_TAG" --source-digest "$TAGGED_COMMIT"; then
+            echo "::error::The published WAR for $RELEASE_TAG could not be verified against $TAGGED_COMMIT"
+            exit 1
+          fi
+          echo "Release $RELEASE_TAG is already published and verified."
+          echo "SKIP=true" >> "$GITHUB_ENV"
+
+      - name: Require the default branch head for a new release
+        if: env.SKIP != 'true'
+        run: |
+          set -euo pipefail
+          head="$(git rev-parse "refs/remotes/origin/$DEFAULT_BRANCH")"
+          if [ "$TAGGED_COMMIT" != "$head" ]; then
+            echo "::error::$RELEASE_TAG names $TAGGED_COMMIT, but the head of $DEFAULT_BRANCH is $head; release the head of $DEFAULT_BRANCH under the next version"
+            exit 1
           fi
 
       - name: Keep full releases in version order
@@ -202,6 +221,11 @@ jobs:
           if [ "$stored" != "$built" ]; then
             echo "::error::the release's assets are not exactly the files built here"
             printf 'on the release:\n%s\nbuilt:\n%s\n' "$stored" "$built"
+            exit 1
+          fi
+          current="$(gh api "repos/$REPO/commits/tags/$RELEASE_TAG" --jq '.sha')"
+          if [ "$current" != "$TAGGED_COMMIT" ]; then
+            echo "::error::$RELEASE_TAG now resolves to $current, expected $TAGGED_COMMIT"
             exit 1
           fi
           if [ "${#prerelease[@]}" -gt 0 ]; then
