@@ -134,8 +134,8 @@ tag's commit and ends without building.
     --signer-workflow "$repo/.github/workflows/release.yml" \
     --source-ref "refs/tags/$tag" --source-digest "$commit"
   test "$(git ls-remote "https://github.com/$repo.git" "refs/tags/$tag^{}" | cut -f1)" = "$commit"
-  active="$(gh run list --repo "$repo" --workflow release.yml --limit 1000 --json status \
-    --jq '.[] | select(.status != "completed") | .status')"
+  active="$(gh api --paginate "repos/$repo/actions/workflows/release.yml/runs?per_page=100" \
+    --jq '.workflow_runs[] | select(.status != "completed") | .status')"
   test -z "$active"
   case "$tag" in
     *-*) gh release edit "$tag" --repo "$repo" --draft=false --prerelease --latest=false ;;
