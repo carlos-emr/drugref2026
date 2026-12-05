@@ -92,12 +92,23 @@ If `main` advances before validation, cut the next version from the new head.
 A re-run uses the workflow file of the tagged commit, so it repeats a fault in
 the workflow itself. The publish step for 1.0.0 failed that way, on its last
 check, after it had uploaded the assets and matched them against the build. In
-that case the draft already holds the built and attested files: verify them,
-publish the draft as the workflow would have, then re-run the run. With the
-release published, the re-run verifies the WAR's attestation against the
-tag's commit and ends without building.
+that case the draft already holds the built and attested files.
+
+Publish such a draft by hand only while the workflow's own rules still hold.
+The tag must still name `<commit>`, the commit the failed run built, which
+appears as that run's head commit. A full release must also still be newer than
+every published full release: consumers such as carlos-podman deploy the newest
+by publish time. If either has changed, leave the draft unpublished and release
+the next version.
+
+Otherwise, check both rules, verify the files, publish the draft as the
+workflow would have, and re-run the run. With the release published, the
+re-run verifies the WAR's attestation against the tag's commit and ends
+without building.
 
 ```bash
+git ls-remote https://github.com/carlos-emr/drugref2026.git 'refs/tags/<tag>^{}'  # must print <commit>
+gh release list --repo carlos-emr/drugref2026 --exclude-drafts --exclude-pre-releases  # nothing newer than <tag>
 gh release download <tag> --repo carlos-emr/drugref2026
 sha256sum -c drugref2-<tag>.war.sha256
 gh attestation verify drugref2-<tag>.war --repo carlos-emr/drugref2026 \
@@ -106,7 +117,8 @@ gh attestation verify drugref2-<tag>.war --repo carlos-emr/drugref2026 \
 gh release edit <tag> --repo carlos-emr/drugref2026 --draft=false --prerelease=false --latest
 ```
 
-For a prerelease, publish with `--draft=false --prerelease --latest=false`.
+A prerelease never displaces a full release, so it skips the `gh release list`
+check and is published with `--draft=false --prerelease --latest=false`.
 
 ## Protecting the release tags
 
