@@ -106,18 +106,20 @@ bash, and then re-run the failed run. The block publishes the draft as the
 workflow would have, and stops at the first check that fails, before anything
 is published:
 
-- no release run may be queued or in progress, since one could publish between
-  these checks and the edit (a run that starts later must build and test
-  before it can publish);
 - the draft must hold exactly the WAR and its checksum, the WAR must match the
   checksum, and its attestation must name `<commit>` and the release workflow;
-- just before publishing, the tag must still name `<commit>` and, for a full
-  release, no newer full release may be published. A prerelease never
-  displaces a full release, so it is published as a prerelease that is not
-  marked latest.
+- just before publishing, the tag must still name `<commit>` and no release
+  run may be queued or in progress, since one could publish between these
+  checks and the edit (a run that starts later must build and test before it
+  can publish);
+- for a full release, no newer full release may be published. A prerelease
+  never displaces a full release, so it is published as a prerelease that is
+  not marked latest.
 
-With the release published, the re-run verifies the WAR's attestation against
-the tag's commit and ends without building.
+Until the block finishes, push no release tag, re-run no release run and
+publish nothing else by hand: its checks cannot hold those back. With the
+release published, the re-run verifies the WAR's attestation against the
+tag's commit and ends without building.
 
 ```bash
 (
@@ -125,9 +127,6 @@ the tag's commit and ends without building.
   tag='<tag>' commit='<commit>' repo=carlos-emr/drugref2026
   war="drugref2-$tag.war" dir="$(mktemp -d)"
   trap 'rm -rf -- "$dir"' EXIT
-  active="$(gh run list --repo "$repo" --workflow release.yml --json status \
-    --jq '.[] | select(.status != "completed") | .status')"
-  test -z "$active"
   gh release download "$tag" --repo "$repo" --dir "$dir"
   test "$(ls -A "$dir" | sort | paste -sd ' ' -)" = "$war $war.sha256"
   (cd "$dir" && sha256sum -c "$war.sha256")
@@ -135,6 +134,9 @@ the tag's commit and ends without building.
     --signer-workflow "$repo/.github/workflows/release.yml" \
     --source-ref "refs/tags/$tag" --source-digest "$commit"
   test "$(git ls-remote "https://github.com/$repo.git" "refs/tags/$tag^{}" | cut -f1)" = "$commit"
+  active="$(gh run list --repo "$repo" --workflow release.yml --limit 1000 --json status \
+    --jq '.[] | select(.status != "completed") | .status')"
+  test -z "$active"
   case "$tag" in
     *-*) gh release edit "$tag" --repo "$repo" --draft=false --prerelease --latest=false ;;
     *)
