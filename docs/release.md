@@ -7,10 +7,12 @@ Two consumers depend on that:
   package from the release named in its `debian/drugref.pin`: the tag and the
   exact commit it must resolve to.
 - **carlos-podman** in its default `auto` mode deploys the WAR of the newest
-  full (non-prerelease) release, falling back to the newest prerelease.
+  full (non-prerelease) release by publish time, falling back to the newest
+  prerelease.
 
 So a published release must be exactly what `main` held when it was tagged,
-and a release candidate must never be published as a full release.
+a release candidate must never be published as a full release, and a full
+release must never be published after a newer one.
 
 ## Version contract
 
@@ -22,6 +24,7 @@ and a release candidate must never be published as a full release.
   installed copy can be traced to its release.
 - Tags are annotated and immutable: never move, delete or reuse one. A bad
   release is superseded by the next version.
+- A full release is newer than every full release already published.
 - Between releases `main` carries the next `-SNAPSHOT` version, so a build of
   an untagged commit never claims to be a release.
 
@@ -53,9 +56,10 @@ publish unless:
 
 - the tag is `MAJOR.MINOR.PATCH` or `MAJOR.MINOR.PATCH-<suffix>`;
 - the tag is annotated;
-- the tag names the head of the default branch (a manual run, used to
-  republish an existing tag, accepts any tag the default branch contains);
-- `pom.xml` `<version>` equals the tag.
+- the tag still names the commit the run started for;
+- the tag names the head of the default branch;
+- `pom.xml` `<version>` equals the tag;
+- for a full release, no newer full release is already published.
 
 It then:
 
@@ -63,12 +67,32 @@ It then:
    workflow does, so the MariaDB tests run too;
 2. checks the WAR's `Implementation-Version` against the tag;
 3. publishes `drugref2-<version>.war` and `drugref2-<version>.war.sha256`
-   with a build-provenance attestation, after checking that the digests GitHub
-   stored match what was built;
+   with a build-provenance attestation, after checking that the release holds
+   exactly those two files, by name, with the digests just built;
 4. marks a suffixed tag as a prerelease, and any other tag as the latest
    release.
 
 A run for a tag whose release is already published does nothing.
+
+## Retrying a release
+
+There is no manual trigger. If a run fails after its checks pass (a flaky
+test or a network error), use **Re-run jobs** on that run. The re-run repeats
+every check, then builds and publishes, reusing any draft release the first
+attempt created.
+
+A re-run still requires the tag to name the head of `main`. If `main` moved
+after the tag was pushed, the version cannot be released: release the new
+head as the next version instead. Never move the tag.
+
+## Protecting the release tags
+
+The workflow refuses a tag that moves while it runs, but only the repository
+can stop a published tag from moving later. Under **Settings → Rules →
+Rulesets**, add a tag ruleset targeting `[0-9]*` that restricts updates and
+deletions, with no bypass. To limit who can cut a release, add a second tag
+ruleset for `[0-9]*` that restricts creations, and list the release managers
+as its bypass actors.
 
 ## Verifying a downloaded WAR
 

@@ -2,16 +2,21 @@
 # it with its .sha256 and a build-provenance attestation, and publish the
 # GitHub release. carlos-emr/carlos packages DrugRef from the release it pins
 # in debian/drugref.pin, and carlos-podman's `auto` mode deploys the WAR of
-# the newest full release, so every published release must be exactly what
-# the default branch held when it was tagged.
+# the newest full release by publish time, so every published release must be
+# exactly what the default branch held when it was tagged, and no full release
+# may be published after a newer one.
 #
 # Release contract (docs/release.md):
 # - the tag IS the version: MAJOR.MINOR.PATCH, or MAJOR.MINOR.PATCH-<suffix>
 #   (for example 1.1.0-rc.1) for a prerelease; no `v` prefix;
-# - the tag is annotated and names the head of the default branch when it
-#   is pushed;
+# - the tag is annotated and names the head of the default branch;
 # - pom.xml <version> equals the tag, so the WAR's Implementation-Version
-#   can never disagree with its release.
+#   can never disagree with its release;
+# - a full release is newer than every full release already published.
+#
+# There is deliberately no manual trigger. A run that fails is retried with
+# "Re-run jobs", which repeats every check below, so no path publishes a tag
+# that is not the head of the default branch.
 
 name: Release
 
@@ -19,15 +24,10 @@ on:
   push:
     tags:
       - "[0-9]*"
-  workflow_dispatch:
-    inputs:
-      tag:
-        description: Existing tag to (re)build and publish assets for
-        required: true
-        type: string
 
 concurrency:
-  group: release
+  # One queue per tag, so a run for another tag can never replace a pending one.
+  group: release-${{ github.ref_name }}
   cancel-in-progress: false
 
 permissions:
@@ -43,7 +43,7 @@ jobs:
       id-token: write
       attestations: write
     env:
-      RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+      RELEASE_TAG: ${{ github.ref_name }}
       DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
       REPO: ${{ github.repository }}
       GH_TOKEN: ${{ github.token }}
@@ -68,7 +68,7 @@ jobs:
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
-          ref: refs/tags/${{ env.RELEASE_TAG }}
+          ref: ${{ github.ref }}
           # Full history and every branch: the tag is compared with the
           # default branch below.
           fetch-depth: 0
@@ -89,17 +89,16 @@ jobs:
             exit 1
           fi
           tagged="$(git rev-parse "refs/tags/$RELEASE_TAG^{commit}")"
+          # The build uses the tag as checked out now, while the provenance
+          # names the commit this run started for: they must be one commit.
+          started="$(git rev-parse --verify --quiet "$GITHUB_SHA^{commit}" || true)"
+          if [ "$started" != "$tagged" ]; then
+            echo "::error::$RELEASE_TAG names $tagged, but this run started for $GITHUB_SHA; a release tag must not move"
+            exit 1
+          fi
           head="$(git rev-parse "refs/remotes/origin/$DEFAULT_BRANCH")"
-          if [ "$GITHUB_EVENT_NAME" = push ]; then
-            # A new release is exactly what the default branch held.
-            if [ "$tagged" != "$head" ]; then
-              echo "::error::$RELEASE_TAG names $tagged, but the head of $DEFAULT_BRANCH is $head; tag the head of $DEFAULT_BRANCH"
-              exit 1
-            fi
-          elif ! git merge-base --is-ancestor "$tagged" "$head"; then
-            # A manual run may republish an older tag after the branch moved
-            # on, but never one the default branch does not contain.
-            echo "::error::$RELEASE_TAG names $tagged, which $DEFAULT_BRANCH does not contain"
+          if [ "$tagged" != "$head" ]; then
+            echo "::error::$RELEASE_TAG names $tagged, but the head of $DEFAULT_BRANCH is $head; release the head of $DEFAULT_BRANCH under the next version"
             exit 1
           fi
           pom_version="$(python3 - <<'PY'
@@ -121,6 +120,23 @@ jobs:
             echo "SKIP=true" >> "$GITHUB_ENV"
           else
             echo "SKIP=false" >> "$GITHUB_ENV"
+          fi
+
+      - name: Keep full releases in version order
+        if: env.SKIP != 'true'
+        run: |
+          set -euo pipefail
+          # A prerelease is never the newest full release, so it cannot
+          # displace one.
+          case "$RELEASE_TAG" in *-*) exit 0 ;; esac
+          published="$(gh api --paginate "repos/$REPO/releases?per_page=100" \
+            --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name')"
+          # Only contract tags compare: the legacy v1.0.0rc2 does not.
+          newest="$(printf '%s\n' "$published" | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1 || true)"
+          if [ -n "$newest" ] \
+              && [ "$(printf '%s\n%s\n' "$newest" "$RELEASE_TAG" | sort -V | tail -n 1)" != "$RELEASE_TAG" ]; then
+            echo "::error::$newest is already published and $RELEASE_TAG is older; publishing it now would make consumers that take the newest release deploy the older WAR"
+            exit 1
           fi
 
       # No dependency cache: a release resolves every artifact afresh rather
@@ -170,21 +186,28 @@ jobs:
               --title "DrugRef $RELEASE_TAG" --generate-notes ${prerelease[@]+"${prerelease[@]}"}
           fi
           gh release upload "$RELEASE_TAG" release-assets/* --repo "$REPO" --clobber
-          # What GitHub stores must be what was hashed and attested. A draft is
-          # not served by releases/tags/<tag>, so find it in the list.
-          release_id=$(gh api --paginate "repos/$REPO/releases?per_page=100" \
-            --jq ".[] | select(.tag_name == \"$RELEASE_TAG\") | .id" | head -n 1)
-          stored="$(gh api "repos/$REPO/releases/$release_id" --jq '.assets[].digest')"
-          for asset in release-assets/*.war; do
-            expected="sha256:$(sha256sum "$asset" | awk '{print $1}')"
-            if ! printf '%s\n' "$stored" | grep -qxF "$expected"; then
-              echo "::error::no uploaded asset matches the digest of $(basename "$asset")"
-              exit 1
-            fi
-          done
+          # The release must hold exactly the files built and attested here,
+          # each under its own name. A draft is not served by
+          # releases/tags/<tag>, so find it in the list.
+          release_id="$(gh api --paginate "repos/$REPO/releases?per_page=100" \
+            --jq ".[] | select(.tag_name == \"$RELEASE_TAG\") | .id" | sed -n 1p)"
+          if [ -z "$release_id" ]; then
+            echo "::error::no release found for $RELEASE_TAG after the upload"
+            exit 1
+          fi
+          stored="$(gh api "repos/$REPO/releases/$release_id" --jq '.assets[] | "\(.name) \(.digest)"' | sort)"
+          built="$(cd release-assets && for asset in *; do
+            printf '%s sha256:%s\n' "$asset" "$(sha256sum -- "$asset" | awk '{print $1}')"
+          done | sort)"
+          if [ "$stored" != "$built" ]; then
+            echo "::error::the release's assets are not exactly the files built here"
+            printf 'on the release:\n%s\nbuilt:\n%s\n' "$stored" "$built"
+            exit 1
+          fi
           if [ "${#prerelease[@]}" -gt 0 ]; then
             gh release edit "$RELEASE_TAG" --repo "$REPO" --draft=false --prerelease --latest=false
           else
+            # The version-order step has shown no newer full release exists.
             gh release edit "$RELEASE_TAG" --repo "$REPO" --draft=false --prerelease=false --latest
           fi
           echo "Published $RELEASE_TAG: $(cd release-assets && ls)"
