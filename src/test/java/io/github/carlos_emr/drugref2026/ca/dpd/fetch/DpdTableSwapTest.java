@@ -430,6 +430,26 @@ class DpdTableSwapTest {
     }
 
     @Test
+    void shouldKeepTheMarkerAndRemainingBackup_whenARecordedBackupIsMissing() throws SQLException {
+        swap.backupLiveTables();
+        try (Statement st = con.createStatement()) {
+            st.execute("DROP TABLE cd_drug_search_prev");
+            st.execute("CREATE TABLE cd_drug_search (id int primary key, name varchar(200))");
+            st.execute("INSERT INTO cd_drug_search VALUES (99, 'HALF-BUILT')");
+        }
+
+        assertThatThrownBy(swap::recoverInterruptedSwap)
+                .isInstanceOf(SQLException.class)
+                .hasMessageContaining("cd_drug_search_prev is missing");
+        assertThatThrownBy(() -> DpdTableSwap.restoreIfInterrupted(swap))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("could not be repaired");
+        assertThat(swap.readState()).isEqualTo(DpdTableSwap.STATE_BACKUP);
+        assertThat(scalar("SELECT brand_name FROM cd_drug_product_prev")).isEqualTo("OLD-AMOXICILLIN");
+        assertThat(scalar("SELECT name FROM cd_drug_search")).isEqualTo("HALF-BUILT");
+    }
+
+    @Test
     void shouldEmptyAnImportCreatedTable_whenTheBackupProvablyCompleted() throws SQLException {
         // The fixture has no cd_companies, so backupLiveTables() has nothing to move for it
         // and records that fact. The abandoned import then creates it. On restore that table

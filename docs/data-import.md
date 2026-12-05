@@ -95,6 +95,12 @@ data the import already replaced and must be finished off — restoring it would
 old drug dataset into a new one. `recoverInterruptedSwap()` reads the marker and applies
 the matching repair; it runs at webapp start and again before each new swap.
 
+If a recorded backup table is missing, recovery keeps the remaining backup
+tables and the swap marker for inspection. DIN lookups fault after a failed
+recovery in a running webapp. Restore a verified `drugref2` backup or reload the
+drug reference seed, reconcile any leftover `*_prev` tables and the swap marker
+as part of that repair, then restart DrugRef so it can check the repaired database.
+
 > **The swap assumes MySQL/MariaDB**, the only backend CARLOS deploys DrugRef against.
 > On PostgreSQL `ALTER TABLE ... RENAME TO` leaves the table's `serial` sequence under
 > the old name, so the importer's `CREATE TABLE ... id serial` collides with it. Running

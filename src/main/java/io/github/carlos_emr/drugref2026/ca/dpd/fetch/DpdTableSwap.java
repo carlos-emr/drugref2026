@@ -195,6 +195,8 @@ public final class DpdTableSwap {
      * Hibernate's startup validation still finds it). When it is {@code NULL}, or the marker
      * predates the column, the loop's fate is unknown and the table is left as it is, with a
      * warning naming both possibilities for the operator.
+     * If a recorded backup is missing, leave the remaining copies and marker in place for
+     * operator recovery. The live table could contain either restored or abandoned data.
      *
      * @return the number of tables restored
      */
@@ -205,6 +207,14 @@ public final class DpdTableSwap {
         List<String> moved;
         try (Connection con = connect(); Statement st = con.createStatement()) {
             moved = readMovedSet(con);
+            if (moved != null) {
+                for (String table : moved) {
+                    if (!tableExists(con, table + BACKUP_SUFFIX)) {
+                        throw new SQLException("DrugRef: recorded backup table " + table + BACKUP_SUFFIX
+                                + " is missing. Verify and restore the dataset before clearing the swap marker.");
+                    }
+                }
+            }
             for (String table : SWAPPED_TABLES) {
                 String backup = table + BACKUP_SUFFIX;
                 if (!tableExists(con, backup)) {

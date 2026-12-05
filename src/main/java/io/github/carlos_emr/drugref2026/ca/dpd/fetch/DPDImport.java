@@ -78,6 +78,7 @@ public class DPDImport {
     private static Logger logger = MiscUtils.getLogger();
     private static final String CREATE_DIN_LOOKUP_INDEX =
             "CREATE INDEX cd_drug_product_din_idx ON cd_drug_product (drug_identification_number)";
+    private static final int STARTUP_INDEX_TIMEOUT_SECONDS = 5;
     /** Health Canada's DPD extract directory, overridable with the {@code DPD_BASE_URL} property. */
     public static final String DEFAULT_DPD_BASE_URL =
             "https://www.canada.ca/content/dam/hc-sc/documents/services/drug-product-database";
@@ -148,6 +149,7 @@ public class DPDImport {
             return;
         }
         try (Statement statement = connection.createStatement()) {
+            statement.setQueryTimeout(STARTUP_INDEX_TIMEOUT_SECONDS);
             statement.execute(CREATE_DIN_LOOKUP_INDEX);
         } catch (SQLException failure) {
             // A second deployment may already have installed the index after the metadata check.

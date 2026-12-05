@@ -295,7 +295,8 @@ public class RxUpdateDBWorker extends Thread{
                     logger.error("DrugRef: could not restore the previous dataset after the failed update",
                             restoreFailure);
                     reason += " -- AND the previous dataset could NOT be restored: "
-                            + describe(restoreFailure) + "; reload the drug reference seed";
+                            + describe(restoreFailure) + "; restore the drugref2 database or reload the drug"
+                            + " reference seed, then restart the DrugRef webapp to re-enable DIN lookups";
                 }
             } else if (commitAttempted) {
                 // The third way into this block, and the one with no marker to read: the flag

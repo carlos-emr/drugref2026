@@ -175,7 +175,20 @@ jobs:
         run: |
           set -euo pipefail
           war=target/drugref2.war
-          stamped="$(unzip -p "$war" META-INF/MANIFEST.MF | tr -d '\r' | sed -n 's/^Implementation-Version: //p')"
+          stamped="$(python3 - "$war" <<'PY'
+          import sys
+          from zipfile import ZipFile
+
+          with ZipFile(sys.argv[1]) as war:
+              manifest = war.read("META-INF/MANIFEST.MF")
+          main = manifest.replace(b"\r\n", b"\n").replace(b"\r", b"\n").split(b"\n\n", 1)[0]
+          for header in main.replace(b"\n ", b"").split(b"\n"):
+              name, _, value = header.partition(b": ")
+              if name.lower() == b"implementation-version":
+                  print(value.decode("utf-8"))
+                  break
+          PY
+          )"
           if [ "$stamped" != "$RELEASE_TAG" ]; then
             echo "::error::$war carries Implementation-Version '$stamped', not $RELEASE_TAG"
             exit 1
