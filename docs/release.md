@@ -101,24 +101,51 @@ every published full release: consumers such as carlos-podman deploy the newest
 by publish time. If either has changed, leave the draft unpublished and release
 the next version.
 
-Otherwise, check both rules, verify the files, publish the draft as the
-workflow would have, and re-run the run. With the release published, the
-re-run verifies the WAR's attestation against the tag's commit and ends
-without building.
+Otherwise, set `tag` and `commit` at the top of the block below, run it in
+bash, and then re-run the failed run. The block publishes the draft as the
+workflow would have, and stops at the first check that fails, before anything
+is published:
+
+- no release run may be queued or in progress, since one could publish between
+  these checks and the edit (a run that starts later must build and test
+  before it can publish);
+- the draft must hold exactly the WAR and its checksum, the WAR must match the
+  checksum, and its attestation must name `<commit>` and the release workflow;
+- just before publishing, the tag must still name `<commit>` and, for a full
+  release, no newer full release may be published. A prerelease never
+  displaces a full release, so it is published as a prerelease that is not
+  marked latest.
+
+With the release published, the re-run verifies the WAR's attestation against
+the tag's commit and ends without building.
 
 ```bash
-git ls-remote https://github.com/carlos-emr/drugref2026.git 'refs/tags/<tag>^{}'  # must print <commit>
-gh release list --repo carlos-emr/drugref2026 --exclude-drafts --exclude-pre-releases  # nothing newer than <tag>
-gh release download <tag> --repo carlos-emr/drugref2026
-sha256sum -c drugref2-<tag>.war.sha256
-gh attestation verify drugref2-<tag>.war --repo carlos-emr/drugref2026 \
-  --signer-workflow carlos-emr/drugref2026/.github/workflows/release.yml \
-  --source-ref refs/tags/<tag> --source-digest <commit>
-gh release edit <tag> --repo carlos-emr/drugref2026 --draft=false --prerelease=false --latest
+(
+  set -euo pipefail
+  tag='<tag>' commit='<commit>' repo=carlos-emr/drugref2026
+  war="drugref2-$tag.war" dir="$(mktemp -d)"
+  trap 'rm -rf -- "$dir"' EXIT
+  active="$(gh run list --repo "$repo" --workflow release.yml --json status \
+    --jq '.[] | select(.status != "completed") | .status')"
+  test -z "$active"
+  gh release download "$tag" --repo "$repo" --dir "$dir"
+  test "$(ls -A "$dir" | sort | paste -sd ' ' -)" = "$war $war.sha256"
+  (cd "$dir" && sha256sum -c "$war.sha256")
+  gh attestation verify "$dir/$war" --repo "$repo" \
+    --signer-workflow "$repo/.github/workflows/release.yml" \
+    --source-ref "refs/tags/$tag" --source-digest "$commit"
+  test "$(git ls-remote "https://github.com/$repo.git" "refs/tags/$tag^{}" | cut -f1)" = "$commit"
+  case "$tag" in
+    *-*) gh release edit "$tag" --repo "$repo" --draft=false --prerelease --latest=false ;;
+    *)
+      newest="$(gh api --paginate "repos/$repo/releases?per_page=100" \
+        --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name' \
+        | { grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' || true; } | sort -V | tail -n 1)"
+      test -z "$newest" || test "$(printf '%s\n%s\n' "$newest" "$tag" | sort -V | tail -n 1)" = "$tag"
+      gh release edit "$tag" --repo "$repo" --draft=false --prerelease=false --latest ;;
+  esac
+)
 ```
-
-A prerelease never displaces a full release, so it skips the `gh release list`
-check and is published with `--draft=false --prerelease --latest=false`.
 
 ## Protecting the release tags
 
