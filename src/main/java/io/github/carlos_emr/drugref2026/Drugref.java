@@ -23,7 +23,9 @@ import java.util.Hashtable;
 
 import io.github.carlos_emr.drugref2026.ca.dpd.CdTherapeuticClass;
 
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Set;
 
 import io.github.carlos_emr.drugref2026.ca.dpd.TablesDao;
 
@@ -49,8 +51,10 @@ import io.github.carlos_emr.drugref2026.dinInteractionCheck.InteractionsCheckerF
 /**
  * Main XML-RPC handler class for the drugref2026 application.
  *
- * <p>All public methods in this class are remotely callable via XML-RPC through
- * {@link DrugrefService}. This class serves as the primary API for:
+ * <p>Public methods in this class are remotely callable via XML-RPC through
+ * {@link DrugrefService} only when listed in {@link DrugrefRemoteMethods}; a new
+ * public method stays local until it is added there. This class serves as the
+ * primary API for:
  * <ul>
  *   <li>Drug search and lookup against the Canadian Drug Product Database (DPD)</li>
  *   <li>Drug interaction checking via Medi-Span integration</li>
@@ -92,6 +96,13 @@ public class Drugref {
          * lets a second update start over the first.
          */
         public static volatile boolean UPDATE_DB=false;
+
+        /**
+         * Most distinct DINs one {@code interaction_by_regional_identifier} call checks. The
+         * pairwise check grows with the square of this number; a patient's medication list is far
+         * shorter, and a call naming more gets an "Interactions Not Checked" entry instead.
+         */
+        public static final int MAX_INTERACTION_DINS = 500;
 
         private static Logger logger = MiscUtils.getLogger();
         
@@ -639,8 +650,11 @@ public class Drugref {
      * Checks for drug-drug interactions among a list of drugs identified by their DINs
      * (Drug Identification Numbers), using the Medi-Span interaction database.
      *
-     * <p>This method performs pairwise interaction checks between all DINs in the list,
-     * plus food/ethanol interaction checks for each individual DIN. Results are returned
+     * <p>This method performs pairwise interaction checks between the distinct DINs in the list,
+     * plus food/ethanol interaction checks for each of them. A repeated DIN is checked once and
+     * an interaction several pairs find is returned once. A list naming more than
+     * {@link #MAX_INTERACTION_DINS} distinct DINs is not checked: the answer is a single
+     * "Interactions Not Checked" entry saying so. Results are returned
      * as a Vector of Hashtables, each representing one interaction with keys including:
      * "id", "updated_at", "name", "body" (HTML-formatted detail), "significance" (severity),
      * "author", "trusted", "evidence", and "reference".
@@ -658,8 +672,10 @@ public class Drugref {
      * @return a Vector of Hashtables, each representing a detected interaction or status message
      */
     public Vector interaction_by_regional_identifier(Vector listOfDins, int minSignificates){
+    	return interactionsByRegionalIdentifier(InteractionsCheckerFactory.getInteractionChecker(), listOfDins, new Date());
+    }
 
-    	InteractionsChecker interactionsChecker = InteractionsCheckerFactory.getInteractionChecker();
+    static Vector interactionsByRegionalIdentifier(InteractionsChecker interactionsChecker, List<?> listOfDins, Date now){
     	Vector retVec = new Vector();
     	logger.debug("Interaction checker active:"+interactionsChecker.interactionsCheckerActive());
 
@@ -699,7 +715,6 @@ public class Drugref {
     	// Check whether the Medi-Span license/data file has expired.
     	// There is a grace period: 50-60 days past expiry shows a warning but still runs;
     	// beyond 60 days the checker is fully disabled (hard cutoff for licensing compliance).
-    	Date now = new Date();
     	if(interactionsChecker.getExpiryDate().before(now)){
     		int daysBetween =  (int) ((now.getTime() -interactionsChecker.getExpiryDate().getTime()) / (1000 * 60 * 60 * 24));
     		logger.info(" how many days expired "+daysBetween);
@@ -728,34 +743,34 @@ public class Drugref {
 
     	}
 
-    	// Phase 1: Pairwise drug-drug interaction check.
-    	// Compare every DIN against every other DIN (including self-pairs, which the
-    	// checker handles internally). This is an O(n^2) check over the medication list.
-    	List<InteractionRecord> interactionsFull = new ArrayList<InteractionRecord>();
-    	for (String din1 :(List<String>)listOfDins){
-
-    		for (String din2 :(List<String>)listOfDins){
-    			logger.debug("din "+din1+" din "+din2);
-    			List<InteractionRecord> interactions = interactionsChecker.check(din1, din2);
-    			if(interactions != null){
-    				logger.error("din "+din1+" din "+din2+" size "+interactions.size());
-    				interactionsFull.addAll(interactions);
-    			}
-
-    		}
+    	// Phases 1 and 2: every ordered pair of distinct DINs, then each against food and ethanol
+    	// (InteractionsChecker.checkAll). A repeated DIN costs nothing more, but the pairwise work
+    	// grows with the square of the distinct ones, and any admitted lookup client can call this,
+    	// so their number is capped. Over the cap the answer says that nothing was checked: an empty
+    	// answer would read as "no interactions" to the prescriber.
+    	//
+    	// An unchecked answer is that one entry alone, even in the licence grace period. The
+    	// grace-period warning above has the same id ("0") and updated_at (now), which CARLOS
+    	// uses as an entry's key, so CARLOS would keep the warning and drop the entry saying the
+    	// check did not run.
+    	Set<String> distinctDins = new LinkedHashSet<String>();
+    	for (Object din : listOfDins){
+    		distinctDins.add((String) din);
     	}
-
-    	// Phase 2: Food and ethanol interaction check.
-    	// Each DIN is individually checked for interactions with food or alcohol.
-    	for (String din1 :(List<String>)listOfDins){
-    		List<InteractionRecord> foodInteractions = interactionsChecker.checkForFoodAndEthanol(din1);
-
-    		logger.debug("food "+foodInteractions);
-    		if(foodInteractions != null){
-    			interactionsFull.addAll(foodInteractions);
-    		}
+    	if(distinctDins.size() > MAX_INTERACTION_DINS){
+    		logger.warn("Interaction check refused: "+distinctDins.size()+" distinct DINs, limit "+MAX_INTERACTION_DINS);
+    		return notChecked(now, "This check named "+distinctDins.size()+" different drug identifiers. DrugRef checks at most "
+    				+MAX_INTERACTION_DINS+" at a time, so no interactions were checked.");
     	}
-
+    	List<InteractionRecord> interactionsFull;
+    	try{
+    		interactionsFull = interactionsChecker.checkAll(distinctDins);
+    	}catch(RuntimeException e){
+    		// A lookup that failed is not a DIN without interactions: answer that nothing was
+    		// checked, which CARLOS shows, rather than the records the other DINs found.
+    		logger.error("Interaction check failed: a DIN lookup did not complete", e);
+    		return notChecked(now, "DrugRef could not look up every drug identifier in this check, so no interactions were checked. Try again; if it keeps failing, check the DrugRef server log.");
+    	}
 		logger.debug("interactionsFull "+interactionsFull.size());
 
     	// Phase 3: Convert InteractionRecord objects into Hashtable maps for XML-RPC transport.
@@ -785,10 +800,38 @@ public class Drugref {
 	}
     
     /**
+     * The whole answer to a check that was not performed: one {@link #notCheckedEntry} and
+     * nothing else, not even the licence grace-period warning.
+     */
+    private static Vector<Hashtable<String, Object>> notChecked(Date now, String body){
+    	Vector<Hashtable<String, Object>> answer = new Vector<>();
+    	answer.add(notCheckedEntry(now, body));
+    	return answer;
+    }
+
+    /**
+     * The single entry that tells the caller an interaction check was not performed, shaped like
+     * an interaction record (significance 3) so CARLOS shows it to the prescriber.
+     */
+    private static Hashtable<String, Object> notCheckedEntry(Date now, String body){
+    	Hashtable<String, Object> returnHash = new Hashtable<>();
+    	returnHash.put("id","0");
+    	returnHash.put("updated_at",now);
+    	returnHash.put("name","Interactions Not Checked");
+    	returnHash.put("body",body);
+    	returnHash.put("evidence"," ");
+    	returnHash.put("reference", "");
+    	returnHash.put("significance","3");
+    	returnHash.put("trusted",true);
+    	returnHash.put("author","Medi-Span");
+    	return returnHash;
+    }
+
+    /**
      * Returns the input string, or "n/a" if the input is {@code null}.
      * Used to ensure Hashtable values are never null (Hashtable does not allow null values).
      */
-    private String nullCheck(String s){
+    private static String nullCheck(String s){
     	if(s ==null){
     		return "n/a";
     	}

@@ -7,7 +7,34 @@
 - **Endpoint**: `/drugref2/DrugrefService`
 - **Specification**: XML-RPC 1.0
 
-All public methods on the `Drugref` class are callable via XML-RPC. Parameters and return values are serialized using standard XML-RPC types: `int`, `boolean`, `string`, `double`, `dateTime.iso8601`, `base64`, `array` (Java `Vector`), and `struct` (Java `Hashtable`).
+Parameters and return values are serialized using standard XML-RPC types: `int`, `boolean`, `string`, `double`, `dateTime.iso8601`, `base64`, `array` (Java `Vector`), and `struct` (Java `Hashtable`).
+
+### Who may call what
+
+XML-RPC carries no user credentials, so `DrugrefService` gates every POST itself:
+
+| Check | Default | Refusal |
+|-------|---------|---------|
+| Caller address is loopback or in `drugref.allowedRemoteAddresses`, or the `X-DrugRef-Secret` header matches `drugref.sharedSecret` | loopback only (no secret) | HTTP 403, body unread |
+| Request body is at most 256 KiB (262,144 bytes) | always | HTTP 413, dispatch never runs; a declared `Content-Length` over the cap is refused unread, a chunked body after at most 256 KiB + 1 byte is read |
+| Method is on the remote list (`DrugrefRemoteMethods`) | always | fault code `0`, `No method '...' ... is available` (the same answer as a method that does not exist) |
+| Administrative method (`updateDB`, `getUpdateStatus`): caller is loopback, or its address is in both `drugref.adminAllowedRemoteAddresses` and `drugref.allowedRemoteAddresses` (the shared secret counts for neither) | loopback only | fault code `403` |
+
+These checks are the servlet's, and the WAR's own `META-INF/context.xml` adds none in
+front of them. An external context descriptor can: each CARLOS deployment installs one
+whose `RemoteCIDRValve` Tomcat applies first, and a caller it refuses gets HTTP 403
+before any check above, the shared secret included. A shared-secret client therefore
+also needs its address in such a valve where one is installed; see
+[configuration.md](configuration.md#context-descriptor).
+
+Only the methods documented below **without** a *Not remotely callable* note are
+on the remote list: the read-only lookups CARLOS calls, plus the two administrative
+methods. A public method added to `Drugref` is not callable until it is added to
+`DrugrefRemoteMethods`. The servlet does not gate GET: it answers 405 from any address
+(where an external descriptor's valve is installed, an address the valve does not list
+gets that valve's 403 instead). See
+[configuration.md](configuration.md#access-control) for the address settings and the
+shared secret.
 
 ## Request/Response Format
 
@@ -110,6 +137,9 @@ Retrieve drug details with category-aware handling:
 
 ## Identifier Resolution Methods
 
+*Not remotely callable.* These are internal helpers of `get_drug_by_DIN`; no CARLOS
+code calls them, so they are not on the remote list.
+
 ### `get_drug_pkey_from_DIN(String DIN)`
 Resolve a DIN to a product-table row ID. Returns `0` if absent. Product-table IDs and search-table IDs are independent.
 
@@ -145,6 +175,7 @@ List all brand-name products associated with a given active ingredient.
 
 ### `get_atc_name(String atc)`
 Get the therapeutic class name for an ATC code (e.g., `"N02BE01"` returns acetaminophen/paracetamol info).
+*Not remotely callable* (no CARLOS code calls it).
 
 ### `get_atcs_by_din(String din)`
 Get all ATC codes associated with a DIN. Returns `Vector<String>`.
@@ -170,9 +201,12 @@ Get the drug classes associated with the given allergy identifiers.
 Check for drug-drug interactions among a list of DINs (the patient's current medications).
 
 **Process:**
-1. Pairwise interaction check between all DINs (O(n^2))
-2. Food and ethanol interaction check for each individual DIN
-3. Results converted to Hashtable format for XML-RPC transport
+1. Repeated DINs are checked once. A list naming more than 500 distinct DINs (`Drugref.MAX_INTERACTION_DINS`) is not checked: the answer is a single entry named `Interactions Not Checked`, with significance `3`, whose body gives the count and the limit
+2. Pairwise interaction check between the distinct DINs (O(n^2) in their number); each DIN is resolved once, so an unknown DIN costs one "like DIN" query, not one per pair
+3. Food and ethanol interaction check for each distinct DIN
+4. Results converted to Hashtable format for XML-RPC transport, each interaction record once, in the order first found
+
+A DIN the interaction data does not hold has no classes and adds nothing. A DIN whose lookup fails (the "like DIN" fallback queries the database) stops the whole check: the answer is a single `Interactions Not Checked` entry saying so, never the records the other DINs found or an empty list.
 
 **Returns:** `Vector<Hashtable>` where each entry contains:
 
@@ -190,12 +224,28 @@ Check for drug-drug interactions among a list of DINs (the patient's current med
 
 **License expiry behavior:**
 - Active license: normal operation
-- 50-60 days expired: warning prepended, checks still run
+- 50-60 days expired: warning prepended, checks still run. An answer that says `Interactions Not Checked` (too many DINs, or a failed lookup) is still that one entry alone: the warning and that entry share `id` `0` and `updated_at`, which CARLOS uses to key entries, so CARLOS would otherwise keep the warning and drop the entry
 - >60 days expired: checks blocked, only expiry error returned
 
 ---
 
 ## Database Management Methods
+
+`updateDB()` and `getUpdateStatus()` are **administrative**: they run only for a caller on
+loopback, or at an address listed in both `drugref.adminAllowedRemoteAddresses` and
+`drugref.allowedRemoteAddresses`. How another caller is refused depends on where it stops:
+
+- A caller the address gate refuses (not loopback, not in `drugref.allowedRemoteAddresses`,
+  no valid `X-DrugRef-Secret`) gets **HTTP 403** before its request is read, so it never
+  receives an XML-RPC response at all.
+- A caller the gate admits but who may not administer gets XML-RPC **fault code `403`**.
+  That covers an address in `drugref.allowedRemoteAddresses` only, and any caller admitted
+  by the shared secret alone, even when its address is in
+  `drugref.adminAllowedRemoteAddresses`.
+
+CARLOS calls both over loopback in its Debian and podman deployments.
+`getLastUpdateTime()` is an ordinary read-only method (CARLOS calls it on every
+prescription page load).
 
 ### `updateDB()`
 Trigger a full database update from Health Canada's DPD data. Launches `RxUpdateDBWorker` in a background thread.
@@ -237,9 +287,11 @@ Returns the service version string.
 
 ### `list_available_services()`
 Returns a `Vector` of all available XML-RPC method names.
+*Not remotely callable* (no CARLOS code calls it).
 
 ### `list_capabilities()`
 Returns a `Hashtable` of the service's capabilities.
+*Not remotely callable* (no CARLOS code calls it).
 
 ### `fetch(String attribute, Vector key)`
 Generic attribute fetch that delegates to the plugin system. Used for extensible lookups.

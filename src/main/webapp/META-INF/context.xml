@@ -16,21 +16,29 @@
   along with this program. If not, see <https://www.gnu.org/licenses/>.
 -->
 <!--
-  Access to /drugref2 is restricted by IP via a RemoteCIDRValve. The default
-  preserves the historical localhost-only behavior. Operators running drugref2
-  in a container, behind a reverse proxy, or on a different host from its
-  consumer must widen the allow list at deploy time using a system property:
+  No address valve, on purpose. DrugrefService gates every POST itself:
+  loopback or drugref.allowedRemoteAddresses, or the optional shared secret;
+  the administrative methods only for loopback or an address in both
+  drugref.adminAllowedRemoteAddresses and drugref.allowedRemoteAddresses.
+  Outside that gate, it answers GET with 405 from any address, reaching no
+  handler method. It is the only thing this WAR serves: web.xml declares no
+  other servlet, filter or JSP and is metadata-complete, so annotated classes
+  and library web fragments add nothing, and there is no static file
+  (ContextDescriptorTest fails the build otherwise). A RemoteCIDRValve here ran
+  before the servlet and could only read a JVM system property, so it refused
+  callers that drugref2.properties, the shared secret or the GET answer were
+  documented to let through.
 
-    CATALINA_OPTS=-Ddrugref.allowedRemoteAddresses="127.0.0.1/32,::1/128,10.0.0.0/8"
+  Operators who want an address check in Tomcat as well can still add a valve
+  in an external descriptor at $CATALINA_BASE/conf/Catalina/localhost/drugref2.xml,
+  which replaces this file entirely. The CARLOS Debian package, carlos-podman
+  and the devcontainer in the CARLOS repository (carlos-emr/carlos, not this
+  one) each ship such a descriptor. Its valve refuses an unlisted address
+  before the servlet sees any secret, so keep it in step with
+  drugref.allowedRemoteAddresses.
 
-  The value is a comma-separated list of CIDR ranges (IPv4 and/or IPv6).
-  Tomcat resolves the ${name:-default} placeholder at startup.
-
-  Alternatively, supply a sibling external context descriptor at
-  $CATALINA_BASE/conf/Catalina/localhost/drugref2.xml — Tomcat prefers it over
-  this in-WAR descriptor and ignores this file entirely.
+  No path attribute: Tomcat ignores it outside server.xml and derives the
+  context path from the WAR or descriptor file name.
 -->
 <Context>
-    <Valve className="org.apache.catalina.valves.RemoteCIDRValve"
-           allow="${drugref.allowedRemoteAddresses:-127.0.0.1/32,::1/128}" />
 </Context>

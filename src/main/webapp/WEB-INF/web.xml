@@ -15,7 +15,11 @@
   You should have received a copy of the GNU Affero General Public License
   along with this program. If not, see <https://www.gnu.org/licenses/>.
 -->
-<web-app version="6.1"
+<!-- metadata-complete: Tomcat deploys only what this file declares, never a component from
+     a @WebServlet/@WebFilter/@WebListener annotation or a library's web-fragment.xml. The WAR's
+     context.xml has no address valve because DrugrefService is the one thing it serves
+     (ContextDescriptorTest holds both lines). -->
+<web-app version="6.1" metadata-complete="true"
     xmlns="https://jakarta.ee/xml/ns/jakartaee"
     xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
     xsi:schemaLocation="https://jakarta.ee/xml/ns/jakartaee https://jakarta.ee/xml/ns/jakartaee/web-app_6_1.xsd">
