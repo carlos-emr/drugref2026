@@ -26,6 +26,7 @@ import java.util.Set;
 import org.apache.logging.log4j.Logger;
 
 import io.github.carlos_emr.drugref2026.Drugref;
+import io.github.carlos_emr.drugref2026.ca.dpd.DpdCatalogueAccess;
 import io.github.carlos_emr.drugref2026.ca.dpd.fetch.DPDImport;
 import io.github.carlos_emr.drugref2026.ca.dpd.fetch.DpdDownloader;
 import io.github.carlos_emr.drugref2026.ca.dpd.fetch.DpdTableSwap;
@@ -150,6 +151,7 @@ public class RxUpdateDBWorker extends Thread{
         UpdateStatus status = UpdateStatus.get();
         DpdTableSwap swap = new DpdTableSwap();
         DpdDownloader.DpdArchives archives = null;
+        DpdCatalogueAccess.Update catalogueUpdate = null;
         boolean previousDatasetMovedAside = false;
         // Whether THIS run reached the commit point. A DISCARD marker alone does not mean this
         // run committed -- a previous run whose cleanup failed leaves one behind -- and reading
@@ -175,6 +177,7 @@ public class RxUpdateDBWorker extends Thread{
             // restore for exactly that case, and the next attempt would then drop those
             // *_prev tables as stale -- discarding the only copy of the data.
             status.step("moving the current dataset aside");
+            catalogueUpdate = DpdCatalogueAccess.beginUpdate();
             previousDatasetMovedAside = true;
             swap.backupLiveTables();
 
@@ -219,6 +222,7 @@ public class RxUpdateDBWorker extends Thread{
             // false in exactly the case it needs to be true.
             commitAttempted = true;
             swap.markDiscarding();
+            catalogueUpdate.markComplete();
             previousDatasetMovedAside = false;
 
             // Step 8: record the update in the History table, which is what
@@ -280,6 +284,7 @@ public class RxUpdateDBWorker extends Thread{
                     // cases: BACKUP restores, DISCARD finishes the cleanup, and a failure
                     // before the marker moved still reads BACKUP and restores as before.
                     DpdTableSwap.SwapRecovery recovery = swap.recoverInterruptedSwap();
+                    catalogueUpdate.markComplete();
                     // Both halves are required. recovery.committed() alone would treat a stale
                     // DISCARD left by an earlier run's failed cleanup as this run's success --
                     // and this run may have failed before importing anything at all, since
@@ -290,7 +295,8 @@ public class RxUpdateDBWorker extends Thread{
                     logger.error("DrugRef: could not restore the previous dataset after the failed update",
                             restoreFailure);
                     reason += " -- AND the previous dataset could NOT be restored: "
-                            + describe(restoreFailure) + "; reload the drug reference seed";
+                            + describe(restoreFailure) + "; restore the drugref2 database or reload the drug"
+                            + " reference seed, then restart the DrugRef webapp to re-enable DIN lookups";
                 }
             } else if (commitAttempted) {
                 // The third way into this block, and the one with no marker to read: the flag
@@ -336,6 +342,9 @@ public class RxUpdateDBWorker extends Thread{
                 throw (Error) t;
             }
         } finally {
+            if (catalogueUpdate != null) {
+                catalogueUpdate.close();
+            }
             if (archives != null) {
                 archives.deleteAll();
             }

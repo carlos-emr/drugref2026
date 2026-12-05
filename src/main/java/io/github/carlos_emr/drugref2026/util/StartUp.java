@@ -24,6 +24,7 @@ import jakarta.servlet.ServletContextEvent;
 import jakarta.servlet.ServletContextListener;
 
 import org.apache.logging.log4j.Logger;
+import io.github.carlos_emr.drugref2026.ca.dpd.fetch.DPDImport;
 import io.github.carlos_emr.drugref2026.ca.dpd.fetch.DpdTableSwap;
 import io.github.carlos_emr.drugref2026.dinInteractionCheck.InteractionsCheckerFactory;
 
@@ -96,10 +97,11 @@ public class StartUp implements ServletContextListener {
 		// Put it back now, before anything touches Spring and Hibernate validates
 		// the schema against those live tables.
 		DpdTableSwap.restoreIfInterrupted();
+		DPDImport.ensureDinLookupIndex();
 
 		// Initialize the Medi-Span interaction checker. This reads the licence_key property
 		// and loads the interaction database file in the background if licensed.
-		logger.info("About to start Interactions checker with key"+drugRefProperties.getProperty("licence_key"));
+		logger.info("Starting the drug interaction checker");
 		InteractionsCheckerFactory.start(); //Get the file loading
 		logger.info("LAST LINE IN contextInitialized");
 

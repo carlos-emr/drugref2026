@@ -1,32 +1,250 @@
-name: Build and Release WAR
+# Release publisher: on a version tag, build and test the DrugRef WAR, attach
+# it with its .sha256 and a build-provenance attestation, and publish the
+# GitHub release. carlos-emr/carlos packages DrugRef from the release it pins
+# in debian/drugref.pin, and carlos-podman's `auto` mode deploys the WAR of
+# the newest full release by publish time, so every published release must be
+# built from the tag's commit at the head of the default branch, and no full
+# release may be published after a newer one.
+#
+# Release contract (docs/release.md):
+# - the tag IS the version: MAJOR.MINOR.PATCH, or MAJOR.MINOR.PATCH-<suffix>
+#   (for example 1.1.0-rc.1) for a prerelease; no `v` prefix;
+# - the tag is annotated and names the head of the default branch;
+# - pom.xml <version> equals the tag, so the WAR's Implementation-Version
+#   can never disagree with its release;
+# - a full release is newer than every full release already published.
+#
+# There is deliberately no manual trigger. A run that fails is retried with
+# "Re-run jobs". An unpublished tag must still name the default branch's head
+# when the run validates it.
+
+name: Release
 
 on:
   push:
     tags:
-      - 'v*'
+      - "[0-9]*"
+
+concurrency:
+  # Serialize the version check and publish across tags without replacing queued runs.
+  group: drugref-release
+  queue: max
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   release:
-    runs-on: ubuntu-latest
-
+    name: Verify or build, test, attest and publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    env:
+      RELEASE_TAG: ${{ github.ref_name }}
+      DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+      REPO: ${{ github.repository }}
+      GH_TOKEN: ${{ github.token }}
+      MAVEN_OPTS: -Xmx2g
+      # The same disposable database the test workflow runs against, so the
+      # released WAR passes the MariaDB tests and not only the unit tests.
+      DRUGREF_TEST_MARIADB_URL: jdbc:mariadb://127.0.0.1:3306/
+      DRUGREF_TEST_MARIADB_USER: root
+      DRUGREF_TEST_MARIADB_PASSWORD: drugref-ci-only # ggignore - disposable CI database fixture, never a deployed credential
+    services:
+      mariadb:
+        image: mariadb:11.8.8
+        env:
+          MARIADB_ROOT_PASSWORD: drugref-ci-only # ggignore - disposable CI database fixture, never a deployed credential
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="healthcheck.sh --connect --innodb_initialized"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          ref: ${{ github.ref }}
+          # Full history and every branch: the tag is compared with the
+          # default branch below.
+          fetch-depth: 0
+          persist-credentials: false
 
-      - name: Set up JDK 21
-        uses: actions/setup-java@v4
+      - name: Validate the tag
+        run: |
+          set -euo pipefail
+          if ! printf '%s' "$RELEASE_TAG" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$'; then
+            echo "::error::tag $RELEASE_TAG is not MAJOR.MINOR.PATCH or MAJOR.MINOR.PATCH-<suffix>"
+            exit 1
+          fi
+          # Ask GitHub, not the checkout: a fetched tag can arrive as a plain
+          # commit ref, while the API reports the object the tag really names.
+          tag_type="$(gh api "repos/$REPO/git/ref/tags/$RELEASE_TAG" --jq '.object.type')"
+          if [ "$tag_type" != tag ]; then
+            echo "::error::$RELEASE_TAG is a lightweight tag; release from an annotated tag (git tag -a)"
+            exit 1
+          fi
+          tagged="$(git rev-parse "refs/tags/$RELEASE_TAG^{commit}")"
+          # The build uses the tag as checked out now, while the provenance
+          # names the commit this run started for: they must be one commit.
+          started="$(git rev-parse --verify --quiet "$GITHUB_SHA^{commit}" || true)"
+          if [ "$started" != "$tagged" ]; then
+            echo "::error::$RELEASE_TAG names $tagged, but this run started for $GITHUB_SHA; a release tag must not move"
+            exit 1
+          fi
+          pom_version="$(python3 - <<'PY'
+          import xml.etree.ElementTree as ET
+          print(ET.parse("pom.xml").getroot().findtext("{http://maven.apache.org/POM/4.0.0}version").strip())
+          PY
+          )"
+          if [ "$pom_version" != "$RELEASE_TAG" ]; then
+            echo "::error::$RELEASE_TAG does not match pom.xml <version> ($pom_version); set the version before tagging"
+            exit 1
+          fi
+          echo "TAGGED_COMMIT=$tagged" >> "$GITHUB_ENV"
+
+      - name: Verify any already-published release
+        run: |
+          set -euo pipefail
+          published="$(gh api --paginate "repos/$REPO/releases?per_page=100" \
+            --jq ".[] | select(.tag_name == \"$RELEASE_TAG\" and .draft == false) | .id")"
+          if [ -z "$published" ]; then
+            echo "SKIP=false" >> "$GITHUB_ENV"
+            exit 0
+          fi
+          # A rerun may be for a new push of an existing tag. Check the stored
+          # WAR's provenance before treating that release as already complete.
+          name="drugref2-$RELEASE_TAG.war"
+          download_dir="$(mktemp -d)"
+          trap 'rm -rf -- "$download_dir"' EXIT
+          gh release download "$RELEASE_TAG" --repo "$REPO" --pattern "$name" --dir "$download_dir"
+          if ! gh attestation verify "$download_dir/$name" --repo "$REPO" \
+              --signer-workflow "$REPO/.github/workflows/release.yml" \
+              --source-ref "refs/tags/$RELEASE_TAG" --source-digest "$TAGGED_COMMIT"; then
+            echo "::error::The published WAR for $RELEASE_TAG could not be verified against $TAGGED_COMMIT"
+            exit 1
+          fi
+          echo "Release $RELEASE_TAG is already published and verified."
+          echo "SKIP=true" >> "$GITHUB_ENV"
+
+      - name: Require the default branch head for a new release
+        if: env.SKIP != 'true'
+        run: |
+          set -euo pipefail
+          head="$(git rev-parse "refs/remotes/origin/$DEFAULT_BRANCH")"
+          if [ "$TAGGED_COMMIT" != "$head" ]; then
+            echo "::error::$RELEASE_TAG names $TAGGED_COMMIT, but the head of $DEFAULT_BRANCH is $head; release the head of $DEFAULT_BRANCH under the next version"
+            exit 1
+          fi
+
+      - name: Keep full releases in version order
+        if: env.SKIP != 'true'
+        run: |
+          set -euo pipefail
+          # A prerelease is never the newest full release, so it cannot
+          # displace one.
+          case "$RELEASE_TAG" in *-*) exit 0 ;; esac
+          published="$(gh api --paginate "repos/$REPO/releases?per_page=100" \
+            --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name')"
+          # Only contract tags compare: the legacy v1.0.0rc2 does not.
+          newest="$(printf '%s\n' "$published" | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1 || true)"
+          if [ -n "$newest" ] \
+              && [ "$(printf '%s\n%s\n' "$newest" "$RELEASE_TAG" | sort -V | tail -n 1)" != "$RELEASE_TAG" ]; then
+            echo "::error::$newest is already published and $RELEASE_TAG is older; publishing it now would make consumers that take the newest release deploy the older WAR"
+            exit 1
+          fi
+
+      # No dependency cache: a release resolves every artifact afresh rather
+      # than trusting what an earlier run left behind.
+      - uses: actions/setup-java@c1e323688fd81a25caa38c78aa6df2d33d3e20d9 # v4.8.0
+        if: env.SKIP != 'true'
         with:
           java-version: '21'
-          distribution: 'temurin'
-          cache: maven
+          distribution: temurin
 
-      - name: Build WAR
-        run: mvn -B clean package -DskipTests
+      - name: Build and test the WAR
+        if: env.SKIP != 'true'
+        run: mvn -B -ntp verify
 
-      - name: Create GitHub Release
-        uses: softprops/action-gh-release@v2
+      - name: Stage the release assets
+        if: env.SKIP != 'true'
+        run: |
+          set -euo pipefail
+          war=target/drugref2.war
+          stamped="$(python3 - "$war" <<'PY'
+          import sys
+          from zipfile import ZipFile
+
+          with ZipFile(sys.argv[1]) as war:
+              manifest = war.read("META-INF/MANIFEST.MF")
+          main = manifest.replace(b"\r\n", b"\n").replace(b"\r", b"\n").split(b"\n\n", 1)[0]
+          for header in main.replace(b"\n ", b"").split(b"\n"):
+              name, _, value = header.partition(b": ")
+              if name.lower() == b"implementation-version":
+                  print(value.decode("utf-8"))
+                  break
+          PY
+          )"
+          if [ "$stamped" != "$RELEASE_TAG" ]; then
+            echo "::error::$war carries Implementation-Version '$stamped', not $RELEASE_TAG"
+            exit 1
+          fi
+          # carlos-podman looks for drugref2-<tag>.war.
+          name="drugref2-$RELEASE_TAG.war"
+          mkdir -p release-assets
+          cp "$war" "release-assets/$name"
+          cd release-assets
+          sha256sum -- "$name" > "$name.sha256"
+          ls -la
+
+      - name: Attest the WAR's provenance
+        if: env.SKIP != 'true'
+        uses: actions/attest-build-provenance@0f67c3f4856b2e3261c31976d6725780e5e4c373 # v4.1.1
         with:
-          files: target/*.war
-          generate_release_notes: true
+          subject-path: release-assets/*.war
+
+      - name: Publish the release with its assets
+        if: env.SKIP != 'true'
+        run: |
+          set -euo pipefail
+          prerelease=()
+          case "$RELEASE_TAG" in *-*) prerelease=(--prerelease) ;; esac
+          if ! gh release view "$RELEASE_TAG" --repo "$REPO" >/dev/null 2>&1; then
+            gh release create "$RELEASE_TAG" --repo "$REPO" --draft --verify-tag \
+              --title "DrugRef $RELEASE_TAG" --generate-notes ${prerelease[@]+"${prerelease[@]}"}
+          fi
+          gh release upload "$RELEASE_TAG" release-assets/* --repo "$REPO" --clobber
+          # The release must hold exactly the files built and attested here,
+          # each under its own name. A draft is not served by
+          # releases/tags/<tag>, so find it in the list.
+          release_id="$(gh api --paginate "repos/$REPO/releases?per_page=100" \
+            --jq ".[] | select(.tag_name == \"$RELEASE_TAG\") | .id" | sed -n 1p)"
+          if [ -z "$release_id" ]; then
+            echo "::error::no release found for $RELEASE_TAG after the upload"
+            exit 1
+          fi
+          stored="$(gh api "repos/$REPO/releases/$release_id" --jq '.assets[] | "\(.name) \(.digest)"' | sort)"
+          built="$(cd release-assets && for asset in *; do
+            printf '%s sha256:%s\n' "$asset" "$(sha256sum -- "$asset" | awk '{print $1}')"
+          done | sort)"
+          if [ "$stored" != "$built" ]; then
+            echo "::error::the release's assets are not exactly the files built here"
+            printf 'on the release:\n%s\nbuilt:\n%s\n' "$stored" "$built"
+            exit 1
+          fi
+          current="$(gh api "repos/$REPO/commits/tags/$RELEASE_TAG" --jq '.sha')"
+          if [ "$current" != "$TAGGED_COMMIT" ]; then
+            echo "::error::$RELEASE_TAG now resolves to $current, expected $TAGGED_COMMIT"
+            exit 1
+          fi
+          if [ "${#prerelease[@]}" -gt 0 ]; then
+            gh release edit "$RELEASE_TAG" --repo "$REPO" --draft=false --prerelease --latest=false
+          else
+            # The version-order step has shown no newer full release exists.
+            gh release edit "$RELEASE_TAG" --repo "$REPO" --draft=false --prerelease=false --latest
+          fi
+          echo "Published $RELEASE_TAG: $(cd release-assets && ls)"

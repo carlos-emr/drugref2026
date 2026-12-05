@@ -5,7 +5,7 @@
     <groupId>io.github.carlos_emr.drugref2026</groupId>
     <artifactId>drugref2</artifactId>
     <packaging>war</packaging>
-    <version>1.0-SNAPSHOT</version>
+    <version>1.0.0</version>
     <name>drugref2 JEE5 Webapp</name>
     <url>http://maven.apache.org</url>
 
@@ -187,6 +187,16 @@
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-war-plugin</artifactId>
                 <version>3.4.0</version>
+                <configuration>
+                    <archive>
+                        <!-- Implementation-Version in META-INF/MANIFEST.MF names the
+                             release a WAR was built as; the release workflow refuses
+                             a WAR whose version is not its tag. -->
+                        <manifest>
+                            <addDefaultImplementationEntries>true</addDefaultImplementationEntries>
+                        </manifest>
+                    </archive>
+                </configuration>
             </plugin>
 
             <plugin>
