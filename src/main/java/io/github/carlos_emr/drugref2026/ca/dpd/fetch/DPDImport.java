@@ -22,6 +22,7 @@ import java.sql.Connection;
 import java.sql.DatabaseMetaData;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.Statement;
 import java.util.*;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -75,6 +76,8 @@ public class DPDImport {
 
 
     private static Logger logger = MiscUtils.getLogger();
+    private static final String CREATE_DIN_LOOKUP_INDEX =
+            "CREATE INDEX cd_drug_product_din_idx ON cd_drug_product (drug_identification_number)";
     /** Health Canada's DPD extract directory, overridable with the {@code DPD_BASE_URL} property. */
     public static final String DEFAULT_DPD_BASE_URL =
             "https://www.canada.ca/content/dam/hc-sc/documents/services/drug-product-database";
@@ -121,6 +124,50 @@ public class DPDImport {
         } catch (SQLException failure) {
             // An unavailable database is not an absent table: abort the import so recovery can run.
             throw new IllegalStateException("Unable to inspect DrugRef database tables", failure);
+        }
+    }
+
+    /** Adds the DIN index to an existing catalogue before serving lookups. */
+    public static void ensureDinLookupIndex() {
+        DrugrefProperties properties = DrugrefProperties.getInstance();
+        try (Connection connection = DrugrefDataSource.connect(properties.getDbUrl(), properties.getDbUser(),
+                properties.getDbPassword(), properties.getProperty("db_driver"))) {
+            ensureDinLookupIndex(connection);
+        } catch (SQLException | RuntimeException failure) {
+            // A lookup-only database account may lack DDL privileges. Preserve its reads and
+            // make the maintenance work visible rather than silently leaving a table scan.
+            logger.warn("DrugRef could not ensure the DIN lookup index. "
+                    + "Have the database administrator run: {} (reason {})",
+                    CREATE_DIN_LOOKUP_INDEX, failure instanceof SQLException sql
+                            ? sql.getSQLState() : failure.getClass().getSimpleName());
+        }
+    }
+
+    static void ensureDinLookupIndex(Connection connection) throws SQLException {
+        if (!DpdTableSwap.tableExists(connection, "cd_drug_product") || hasDinLookupIndex(connection)) {
+            return;
+        }
+        try (Statement statement = connection.createStatement()) {
+            statement.execute(CREATE_DIN_LOOKUP_INDEX);
+        } catch (SQLException failure) {
+            // A second deployment may already have installed the index after the metadata check.
+            if (!hasDinLookupIndex(connection)) {
+                throw failure;
+            }
+        }
+    }
+
+    private static boolean hasDinLookupIndex(Connection connection) throws SQLException {
+        DatabaseMetaData metadata = connection.getMetaData();
+        try (ResultSet indexes = metadata.getIndexInfo(
+                connection.getCatalog(), connection.getSchema(), "cd_drug_product", false, true)) {
+            while (indexes.next()) {
+                if (indexes.getInt("ORDINAL_POSITION") == 1
+                        && "drug_identification_number".equalsIgnoreCase(indexes.getString("COLUMN_NAME"))) {
+                    return true;
+                }
+            }
+            return false;
         }
     }
 
@@ -190,6 +237,7 @@ public class DPDImport {
 
         arrList.add("create index cd_company_drug_code_idx on cd_companies(drug_code);");
         arrList.add("create index cd_drug_code_idx on cd_drug_product(drug_code);");
+        arrList.add(CREATE_DIN_LOOKUP_INDEX);
         arrList.add("update cd_drug_product join cd_companies using (drug_code) set cd_drug_product.company_code = cd_companies.company_code");
 
         return arrList;

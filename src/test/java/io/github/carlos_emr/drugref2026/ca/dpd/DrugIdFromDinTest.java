@@ -20,12 +20,16 @@ import jakarta.persistence.EntityManager;
 import jakarta.persistence.EntityManagerFactory;
 import jakarta.persistence.NonUniqueResultException;
 import io.github.carlos_emr.drugref2026.DinXmlRpcTest;
+import io.github.carlos_emr.drugref2026.util.XmlRpcFaultException;
 import org.hibernate.jpa.HibernatePersistenceConfiguration;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.NullAndEmptySource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.nio.file.Path;
 import java.sql.DriverManager;
@@ -142,21 +146,99 @@ class DrugIdFromDinTest {
         assertThat(component.get("strength")).isEqualTo(10f);
         assertThat(component.get("unit")).isEqualTo("MG");
 
-        var catalogue = new TablesDao() {
-            @Override
-            public Vector<Hashtable<String, Object>> getDrugByDIN(String din) {
-                try (EntityManager requestEntityManager = factory.createEntityManager()) {
-                    return TablesDao.getDrugByDIN(requestEntityManager, din);
-                }
-            }
-        };
-        Vector<?> reply = (Vector<?>) DinXmlRpcTest.lookupEzetrol(catalogue, serverBase);
+        Vector<?> reply = (Vector<?>) lookupInFixtureCatalogue(serverBase);
         assertThat(reply).hasSize(1);
         var wireProduct = (Hashtable<?, ?>) reply.getFirst();
         assertThat(wireProduct.get("regional_identifier")).isEqualTo("02247521");
         assertThat(wireProduct.get("product")).isEqualTo("EZETROL 10MG");
         var wireComponents = (Vector<?>) wireProduct.get("components");
         assertThat(((Hashtable<?, ?>) wireComponents.getFirst()).get("strength")).isEqualTo("10.0");
+    }
+
+    @ParameterizedTest
+    @NullAndEmptySource
+    @ValueSource(strings = {"  "})
+    void keepsAnUnspecifiedStrengthAndItsUnitBlank(String strength) {
+        seed("02247521", 71771);
+        seedIngredient(strength);
+
+        var components = (Vector<?>) TablesDao.getDrugByDIN(em, "02247521").getFirst().get("components");
+        assertThat(components).singleElement().satisfies(component -> {
+            var fields = (Hashtable<?, ?>) component;
+            assertThat(fields.get("strength")).isEqualTo("");
+            assertThat(fields.get("unit")).isEqualTo("");
+        });
+    }
+
+    @Test
+    void returnsUnknownStrengthWithoutAZeroDoseOnTheWire(@TempDir Path serverBase) throws Exception {
+        seed("02247521", 71771);
+        seedIngredient("");
+        var wireResults = (Vector<?>) lookupInFixtureCatalogue(serverBase);
+        assertThat(wireResults).singleElement().satisfies(result -> {
+            var components = (Vector<?>) ((Hashtable<?, ?>) result).get("components");
+            assertThat(components).singleElement().satisfies(component -> {
+                var fields = (Hashtable<?, ?>) component;
+                assertThat(fields.get("strength")).isEqualTo("");
+                assertThat(fields.get("unit")).isEqualTo("");
+            });
+        });
+    }
+
+    @Test
+    void sendsAFaultDuringAnUncommittedRebuildAndKeepsTheAcceptedRawName(@TempDir Path serverBase)
+            throws Exception {
+        seed("02247521", 71771);
+        try (var rebuilding = DpdCatalogueAccess.beginUpdate()) {
+            try {
+                assertThatThrownBy(() -> lookupInFixtureCatalogue(serverBase))
+                        .isInstanceOfSatisfying(XmlRpcFaultException.class, fault ->
+                                assertThat(fault.code).isNotZero());
+            } finally {
+                rebuilding.markComplete();
+            }
+        }
+
+        var wireResults = (Vector<?>) lookupInFixtureCatalogue(serverBase);
+        assertThat(wireResults).singleElement().satisfies(result -> {
+            var fields = (Hashtable<?, ?>) result;
+            assertThat(fields.get("product")).isEqualTo("DPD BRAND 71771");
+        });
+    }
+
+    private Object lookupInFixtureCatalogue(Path serverBase) throws Exception {
+        return DinXmlRpcTest.lookupEzetrol(new TablesDao() {
+            @Override
+            public Vector<Hashtable<String, Object>> getDrugByDIN(String din) {
+                return DpdCatalogueAccess.read(() -> {
+                    try (EntityManager requestEntityManager = factory.createEntityManager()) {
+                        return TablesDao.getDrugByDIN(requestEntityManager, din);
+                    }
+                });
+            }
+        }, serverBase);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"invalid", "NaN", "Infinity", "1e300"})
+    void rejectsInvalidNonblankStrengthInsteadOfInventingADose(String strength) {
+        seed("02247521", 71771);
+        seedIngredient(strength);
+
+        assertThatThrownBy(() -> TablesDao.getDrugByDIN(em, "02247521"))
+                .isInstanceOf(NumberFormatException.class);
+    }
+
+    private void seedIngredient(String strength) {
+        em.getTransaction().begin();
+        CdActiveIngredients ingredient = new CdActiveIngredients();
+        ingredient.setDrugCode(71771);
+        ingredient.setIngredient("SYNTHETIC INGREDIENT");
+        ingredient.setStrength(strength);
+        ingredient.setStrengthUnit("MG");
+        em.persist(ingredient);
+        em.getTransaction().commit();
+        em.clear();
     }
 
     @Test void readsTheExactProductWithoutABrandSearchIndexEntry() {

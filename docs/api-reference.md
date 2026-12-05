@@ -97,7 +97,7 @@ Retrieve full drug details by internal primary key (as String).
 Convenience overload accepting an integer primary key.
 
 ### `get_drug_by_DIN(String DIN, boolean bvalue)`
-Retrieve full drug details by DIN (Drug Identification Number), including leading zeros. The product's DPD drug code links the product to its catalogue details. An unknown DIN returns an empty array. An ambiguous product or a failed query returns a nonzero XML-RPC fault.
+Retrieve full drug details by DIN (Drug Identification Number), including leading zeros. The product's DPD drug code links the product to its catalogue details. An unknown DIN returns an empty array. An ambiguous product or a failed query returns a nonzero XML-RPC fault. DIN lookups remain available while a DPD update downloads its archives. During an in-place rebuild, they return a fault until a complete catalogue is committed or restored. When a catalogue ingredient has no recorded strength, both DIN and representative-generic monographs return blank strength and unit fields.
 
 ### `get_drug_2(String pkey, boolean html)`
 Retrieve drug details with category-aware handling:

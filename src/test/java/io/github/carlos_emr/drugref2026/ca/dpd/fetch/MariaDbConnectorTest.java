@@ -22,6 +22,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
+import java.sql.DriverManager;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.sql.Timestamp;
@@ -71,6 +72,40 @@ class MariaDbConnectorTest {
         if (administrator != null) {
             try (Connection cleanup = administrator; Statement statement = cleanup.createStatement()) {
                 statement.execute("DROP DATABASE " + SCHEMA);
+            }
+        }
+    }
+
+    @Test
+    void indexesDinForNewImportsAndExistingCatalogues() throws Exception {
+        assertThat(new DPDImport().addIndexToTables())
+                .contains("CREATE INDEX cd_drug_product_din_idx ON cd_drug_product (drug_identification_number)");
+
+        String dinSchema = SCHEMA + "_din";
+        try (var setup = administrator.createStatement()) {
+            setup.execute("CREATE DATABASE " + dinSchema);
+            try (var connection = DriverManager.getConnection(base + dinSchema, user, password);
+                    var statement = connection.createStatement()) {
+                DPDImport.ensureDinLookupIndex(connection); // No catalogue exists on a fresh install yet.
+                statement.execute("CREATE TABLE cd_drug_product (id int primary key, drug_identification_number varchar(40))");
+                statement.execute("INSERT INTO cd_drug_product VALUES (1, '00000001'), (2, '00000001')");
+                DPDImport.ensureDinLookupIndex(connection);
+                DPDImport.ensureDinLookupIndex(connection); // Repeated startup must not add another index.
+
+                try (var indexes = statement.executeQuery("SHOW INDEX FROM cd_drug_product "
+                        + "WHERE Key_name = 'cd_drug_product_din_idx'")) {
+                    assertThat(indexes.next()).isTrue();
+                    assertThat(indexes.getString("Column_name")).isEqualTo("drug_identification_number");
+                    assertThat(indexes.getInt("Non_unique")).isEqualTo(1);
+                    assertThat(indexes.next()).isFalse();
+                }
+                try (var rows = statement.executeQuery(
+                        "SELECT COUNT(*) FROM cd_drug_product WHERE drug_identification_number = '00000001'")) {
+                    assertThat(rows.next()).isTrue();
+                    assertThat(rows.getInt(1)).isEqualTo(2);
+                }
+            } finally {
+                setup.execute("DROP DATABASE " + dinSchema);
             }
         }
     }

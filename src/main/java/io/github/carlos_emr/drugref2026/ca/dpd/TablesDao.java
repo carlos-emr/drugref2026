@@ -393,9 +393,11 @@ public class TablesDao {
      * @return the monograph in the XML-RPC result array, or an empty array when absent
      */
     public Vector<Hashtable<String, Object>> getDrugByDIN(String din) {
-        try (EntityManager em = JpaUtils.createEntityManager()) {
-            return getDrugByDIN(em, din);
-        }
+        return DpdCatalogueAccess.read(() -> {
+            try (EntityManager em = JpaUtils.createEntityManager()) {
+                return getDrugByDIN(em, din);
+            }
+        });
     }
 
     static Vector<Hashtable<String, Object>> getDrugByDIN(EntityManager em, String din) {
@@ -2316,11 +2318,7 @@ public class TablesDao {
 
         Vector<Hashtable<String, Object>> components = new Vector<>();
         for (CdActiveIngredients ingredient : ingredients) {
-            Hashtable<String, Object> component = new Hashtable<>();
-            component.put("name", ingredient.getIngredient());
-            component.put("strength", Float.valueOf(ingredient.getStrength().trim()));
-            component.put("unit", ingredient.getStrengthUnit());
-            components.add(component);
+            components.add(componentDetails(ingredient));
         }
 
         Hashtable<String, Object> result = new Hashtable<>();
@@ -2331,6 +2329,27 @@ public class TablesDao {
         result.put("components", components);
         result.put("drugForm", String.join(",", forms));
         return new Vector<>(List.of(result));
+    }
+
+    /** Encode an unknown strength as blank in both monograph paths. */
+    private static Hashtable<String, Object> componentDetails(CdActiveIngredients ingredient) {
+        Hashtable<String, Object> component = new Hashtable<>();
+        component.put("name", ingredient.getIngredient());
+        String strength = ingredient.getStrength();
+        if (StringUtils.isBlank(strength)) {
+            // Consumers format strength and unit together. Keep both fields present
+            // without turning missing data into a measured dose.
+            component.put("strength", "");
+            component.put("unit", "");
+        } else {
+            float parsed = Float.parseFloat(strength.trim());
+            if (!Float.isFinite(parsed)) {
+                throw new NumberFormatException("DPD ingredient strength must be finite");
+            }
+            component.put("strength", parsed);
+            component.put("unit", StringUtils.defaultString(ingredient.getStrengthUnit()));
+        }
+        return component;
     }
 
     /** Use the formatted brand label for this DPD code, falling back to the DPD product name. */
@@ -2410,30 +2429,10 @@ public class TablesDao {
                 regionalIdentifier = StringUtils.defaultString(selectedProduct.getDrugIdentificationNumber());
             }
 
-            //logger.debug("reginoal Identifier " + regionalIdentifier);
-            String ingredient = "";
-            String strength = "";
-            String strengthUnit = "";
-
-
-            Vector component = new Vector();
+            Vector<Hashtable<String, Object>> component = new Vector<>();
             List<CdActiveIngredients> resultComponent = queryComponent.getResultList();
-            if (resultComponent.size() > 0) {
-                for (int i = 0; i < resultComponent.size(); i++) {//always get the last component in the list??
-                    ingredient = resultComponent.get(i).getIngredient();
-                    strength =
-                            resultComponent.get(i).getStrength();
-                    strengthUnit =
-                            resultComponent.get(i).getStrengthUnit();
-                    Hashtable ha = new Hashtable();
-                    ha.put("name", ingredient);
-                    if(strength.trim().length()>0)
-                        ha.put("strength", Float.valueOf(strength.trim()).floatValue());
-                    else
-                        ha.put("strength", 0f);
-                    ha.put("unit", strengthUnit);
-                    component.addElement(ha);
-                }
+            for (CdActiveIngredients ingredient : resultComponent) {
+                component.add(componentDetails(ingredient));
             }
 
             Vector drugRoute = new Vector();
