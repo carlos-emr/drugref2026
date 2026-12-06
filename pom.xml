@@ -5,7 +5,7 @@
     <groupId>io.github.carlos_emr.drugref2026</groupId>
     <artifactId>drugref2</artifactId>
     <packaging>war</packaging>
-    <version>1.0.2-SNAPSHOT</version>
+    <version>1.0.2</version>
     <name>drugref2 JEE5 Webapp</name>
     <url>http://maven.apache.org</url>
 

@@ -334,7 +334,12 @@ public class DrugrefApi {
                 results = cia.checkInteractionsATC(key);
                 p(results.toString());
             }
-        } catch (Exception e) { //need to implement KeyError
+        } catch (Exception e) {
+            if ("interactions_byATC".equals(attribute)) {
+                Hashtable<String, String> unavailable = new Hashtable<>();
+                unavailable.put("Error", "Interaction check unavailable");
+                return unavailable;
+            }
             try {
                 String query = queryinfo.get("query").toString();
                 Hashtable params = new Hashtable();

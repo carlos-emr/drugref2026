@@ -26,6 +26,7 @@ import jakarta.persistence.Query;
 //import io.github.carlos_emr.drugref2026.ca.dpd.Interactions;
 //import io.github.carlos_emr.drugref2026.ca.dpd.Interactions;
 import io.github.carlos_emr.drugref2026.ca.dpd.Interactions;
+import io.github.carlos_emr.drugref2026.ca.dpd.DpdCatalogueAccess;
 import io.github.carlos_emr.drugref2026.util.JpaUtils;
 
 /**
@@ -158,8 +159,10 @@ import io.github.carlos_emr.drugref2026.util.JpaUtils;
              *         effect, evidence, comment)
              */
             public Vector checkInteractionsATC(Vector druglist) {
-                p("===start of checkInteractionsATC===");
-                p("druglist",druglist.toString());
+                return DpdCatalogueAccess.read(() -> checkedPairs(druglist));
+            }
+
+            private Vector checkedPairs(Vector druglist) {
 
                 Vector interactions = new Vector();
                 // Iterate over each drug in the list and check it against all other drugs
@@ -206,12 +209,9 @@ import io.github.carlos_emr.drugref2026.util.JpaUtils;
                             interaction.put("effect", result.getEffect());
                             interaction.put("evidence", result.getEvidence());
                             interaction.put("comment", result.getComment());
-                            p("***interaction",interaction.toString());
                             interactions.addElement(interaction);
                         }
-                        }catch(Exception e){
-                            e.printStackTrace();                            
-                        }finally{
+                        } finally {
                             // JpaUtils.close also rolls back the transaction
                             // left active when getResultList throws before
                             // tx.commit — em.close() alone would not.
@@ -219,7 +219,6 @@ import io.github.carlos_emr.drugref2026.util.JpaUtils;
                         }
                     }
                 }
-                p("interactions",interactions.toString());
                 p("===end of checkInteractionsATC===");
                 return interactions;
             }
