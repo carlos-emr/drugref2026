@@ -90,8 +90,13 @@ class HolbrookAvailabilityTest {
     }
 
     @Test void shouldRefuseOversizedLookupBeforeOpeningCatalogue() {
-        assertThat(plugin.get(CAPABILITY, new Vector<>(Collections.nCopies(129, "A01AA01"))))
-                .isEqualTo(UNAVAILABLE);
+        var over = new Vector<>(Collections.nCopies(129, "A01AA01"));
+        var limit = Map.of("Error", "Interaction lookup accepts at most 128 ATC entries per request",
+                "Code", "ATC_LIST_TOO_LARGE", "MaxCodes", 128);
+        assertThat(plugin.get(CAPABILITY, over)).isEqualTo(limit);
+        assertThat(new TablesDao().fetch(CAPABILITY, over, new Vector<>(), true)).isEqualTo(Map.of(SERVICE, limit));
         assertThat(opened).isZero();
+        assertThat(plugin.get(CAPABILITY, new Vector<>(Collections.nCopies(128, "A01AA01")))).isEqualTo(List.of());
+        assertThat(opened).isOne();
     }
 }

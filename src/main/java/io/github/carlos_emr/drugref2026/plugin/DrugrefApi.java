@@ -20,6 +20,7 @@ import java.util.ArrayList;
 import java.util.Enumeration;
 import java.util.Hashtable;
 import java.util.List;
+import java.util.Map;
 import java.util.Vector;
 import io.github.carlos_emr.drugref2026.ca.dpd.DpdCatalogueAccess;
 import io.github.carlos_emr.drugref2026.util.MiscUtils;
@@ -333,6 +334,9 @@ public class DrugrefApi {
             else if (funcName instanceof Holbrook.checkInteractionsATC lookup) {
                 results = lookup.checkInteractionsATC(key);
             }
+        } catch (Holbrook.TooManyCodesException limit) {
+            return new Hashtable<>(Map.of("Error", limit.getMessage(), "Code", "ATC_LIST_TOO_LARGE",
+                    "MaxCodes", Holbrook.MAX_INTERACTION_CODES));
         } catch (Exception e) {
             if ("interactions_byATC".equals(attribute)) {
                 if (e instanceof DpdCatalogueAccess.UnavailableException) {

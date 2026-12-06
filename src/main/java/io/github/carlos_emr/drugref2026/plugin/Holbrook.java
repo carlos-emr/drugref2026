@@ -133,7 +133,13 @@ import io.github.carlos_emr.drugref2026.util.JpaUtils;
         }
 
         // Keep both the IN list and the maximum number of ordered pairs bounded.
-        private static final int MAX_INTERACTION_CODES = 128;
+        static final int MAX_INTERACTION_CODES = 128;
+
+        static final class TooManyCodesException extends IllegalArgumentException {
+            TooManyCodesException() {
+                super("Interaction lookup accepts at most " + MAX_INTERACTION_CODES + " ATC entries per request");
+            }
+        }
 
         protected EntityManager interactionEntityManager() {
             return JpaUtils.createEntityManager();
@@ -149,7 +155,7 @@ import io.github.carlos_emr.drugref2026.util.JpaUtils;
         public class checkInteractionsATC {
             public Vector<Hashtable<String, String>> checkInteractionsATC(Vector<String> druglist) {
                 if (druglist.size() > MAX_INTERACTION_CODES) {
-                    throw new IllegalArgumentException("Too many ATC codes for an interaction lookup");
+                    throw new TooManyCodesException();
                 }
                 List<String> codes = druglist.stream().filter(Objects::nonNull)
                         .map(Holbrook::canonicalCode).toList();
