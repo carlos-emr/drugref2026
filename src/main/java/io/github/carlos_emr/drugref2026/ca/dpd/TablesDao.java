@@ -282,7 +282,7 @@ public class TablesDao {
 
         if (services.size() > 0) {
             //p("in if");
-            Collections.copy(myservices, services);
+            myservices.addAll(services);
             //p("myservices and services should be identical");
             //p("myservices", myservices.toString());
             //p("services", services.toString());
@@ -304,11 +304,11 @@ public class TablesDao {
             Object result = ah.get(attribute, key);
             //call plugin function
 
-            if (!result.equals(null)) {
+            if (result != null) {
 
                 if (result instanceof Vector) {
                     Vector vec = (Vector) result;
-                    if (vec.size() > 0) {
+                    if (!vec.isEmpty() || "interactions_byATC".equals(attribute)) {
                         results.put(service, vec);
                     }
                     if (feelingLucky) {
