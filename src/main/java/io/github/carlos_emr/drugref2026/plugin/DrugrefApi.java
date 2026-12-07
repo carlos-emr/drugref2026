@@ -20,7 +20,11 @@ import java.util.ArrayList;
 import java.util.Enumeration;
 import java.util.Hashtable;
 import java.util.List;
+import java.util.Map;
 import java.util.Vector;
+import io.github.carlos_emr.drugref2026.ca.dpd.DpdCatalogueAccess;
+import io.github.carlos_emr.drugref2026.util.MiscUtils;
+import org.apache.logging.log4j.Logger;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.EntityTransaction;
 import jakarta.persistence.Query;
@@ -105,6 +109,7 @@ else if(obj3 instanceof Hashtable)
  */
 //public void drugrefApiBase (String host="localhost", Integer port=8123, String database="drugref",String user="drugref",String pwd="drugref",String backend ="postgres") {
 public class DrugrefApi {
+    private static final Logger logger = MiscUtils.getLogger();
 
     /** Display name for this API adapter. */
     private String name;
@@ -326,15 +331,26 @@ public class DrugrefApi {
             */
             }
 
-            else if (funcName instanceof Holbrook.checkInteractionsATC){
-                p("funcName is an instance of Holbrook.checkInteractionsATC");
-         
-                Holbrook hb=new Holbrook();
-                Holbrook.checkInteractionsATC cia=hb.new checkInteractionsATC();
-                results = cia.checkInteractionsATC(key);
-                p(results.toString());
+            else if (funcName instanceof Holbrook.checkInteractionsATC lookup) {
+                results = lookup.checkInteractionsATC(key);
             }
-        } catch (Exception e) { //need to implement KeyError
+        } catch (Holbrook.TooManyCodesException limit) {
+            return new Hashtable<>(Map.of("Error", limit.getMessage(), "Code", "ATC_LIST_TOO_LARGE",
+                    "MaxCodes", Holbrook.MAX_INTERACTION_CODES));
+        } catch (Exception e) {
+            if ("interactions_byATC".equals(attribute)) {
+                if (e instanceof DpdCatalogueAccess.UnavailableException) {
+                    logger.warn("Holbrook interaction lookup unavailable: {}", e.getMessage());
+                } else {
+                    // JDBC messages can contain medication identifiers. Log the failure types only.
+                    Throwable cause = e.getCause();
+                    logger.error("Holbrook interaction lookup failed ({}; cause {})", e.getClass().getName(),
+                            cause == null ? e.getClass().getName() : cause.getClass().getName());
+                }
+                Hashtable<String, String> unavailable = new Hashtable<>();
+                unavailable.put("Error", "Interaction check unavailable");
+                return unavailable;
+            }
             try {
                 String query = queryinfo.get("query").toString();
                 Hashtable params = new Hashtable();

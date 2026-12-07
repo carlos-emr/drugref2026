@@ -23,16 +23,11 @@ Includes interactions from the Liverpool Paxlovid interaction tables and RxNorm 
 
 ### How It Works
 
-The Holbrook plugin (`plugin/Holbrook.java`) extends `DrugrefApi` and registers an `interactions_byATC` capability. When invoked:
+The Holbrook plugin checks both directions in one parameterized database query against a single catalogue generation. Results are returned in medication-list order, including separate occurrences of the same ATC code. Each result includes the affecting and affected codes and names, significance, effect, evidence, and comment.
 
-1. Takes a list of drugs (with ATC codes)
-2. Performs pairwise comparison of all ATC codes
-3. Queries the `interactions` table:
-   ```sql
-   SELECT hi FROM Interactions hi
-   WHERE hi.affectingatc = :affecting AND hi.affectedatc = :affected
-   ```
-4. Returns interaction records with: affecting/affected ATCs, drug names, significance, effect, evidence, comment
+A completed search returns a list under `Holbrook Drug Interactions`, including an empty list when no interactions match. A catalogue or database failure returns an `Error` object under the same key.
+
+The service accepts up to 128 ATC entries in one request. Larger requests return `Code` = `ATC_LIST_TOO_LARGE`, `MaxCodes` = 128 and an `Error` message before any catalogue read. Retrying the same list will produce the same result. A client checking a longer list in groups must cover every pair, including pairs spanning groups. A failed or omitted pair leaves the overall check incomplete.
 
 ### Integration
 

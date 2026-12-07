@@ -13,21 +13,27 @@ public final class DpdCatalogueAccess {
     private DpdCatalogueAccess() {
     }
 
+    /** A read refused by the catalogue guard, before executing the lookup. */
+    public static final class UnavailableException extends IllegalStateException {
+        private UnavailableException(String reason) { super(reason); }
+        private UnavailableException(String reason, Throwable cause) { super(reason, cause); }
+    }
+
     /** Read one complete generation or fail if the catalogue is being rebuilt or needs recovery. */
     public static <T> T read(Supplier<T> lookup) {
         var read = LOCK.readLock();
         try {
             // The timed tryLock respects the fair lock's queued writer, even with a zero timeout.
             if (!read.tryLock(0, TimeUnit.SECONDS)) {
-                throw new IllegalStateException("The DPD catalogue is being rebuilt");
+                throw new UnavailableException("The DPD catalogue is being rebuilt");
             }
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
-            throw new IllegalStateException("Interrupted while opening the DPD catalogue", interrupted);
+            throw new UnavailableException("Interrupted while opening the DPD catalogue", interrupted);
         }
         try {
             if (!readable) {
-                throw new IllegalStateException("The DPD catalogue needs recovery");
+                throw new UnavailableException("The DPD catalogue needs recovery");
             }
             return lookup.get();
         } finally {
